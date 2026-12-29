@@ -32,18 +32,27 @@
     HEIGHT: 50,
     SPAWN_X: 96,
     SPAWN_Y: 456, // Rests flush on ground_left_bank (y: 506)
-    MOVE_SPEED: 265,
-    GROUND_ACCEL: 2400,
-    GROUND_FRICTION: 2200,
-    AIR_ACCEL: 1550,
-    AIR_DRAG: 340,
-    GRAVITY: 1500,
-    FALL_GRAVITY_MULT: 1.32,
-    MAX_FALL_SPEED: 820,
-    JUMP_VELOCITY: -615,
+    MOVE_SPEED: 285,
+    GROUND_ACCEL: 3200,
+    GROUND_TURN_ACCEL: 5400, // Snap-turn counter-acceleration on ground
+    GROUND_FRICTION: 3400,
+    AIR_ACCEL: 2050,
+    AIR_TURN_ACCEL: 3000, // Crisp mid-air direction reversals
+    AIR_DRAG: 520,
+    APEX_THRESHOLD: 95, // |vy| band treated as jump apex
+    APEX_GRAVITY_MULT: 0.72,
+    APEX_AIR_ACCEL_MULT: 1.14,
+    GRAVITY: 1520,
+    FALL_GRAVITY_MULT: 1.35,
+    MAX_FALL_SPEED: 840,
+    JUMP_VELOCITY: -620,
     JUMP_CUT_MULT: 0.48,
-    COYOTE_TIME: 0.11,
-    JUMP_BUFFER_TIME: 0.12,
+    COYOTE_TIME: 0.12,
+    JUMP_BUFFER_TIME: 0.13,
+    FOOT_INSET: 3, // Forgiving horizontal overhang on ledges
+    GROUND_PROBE_DEPTH: 3, // Foot sensor depth for reliable ground detection
+    ONE_WAY_SNAP_TOLERANCE: 6, // Max downward swept tolerance for one-way tops
+    DROP_THROUGH_TIME: 0.22,
   });
 
   const GAME_STATE = Object.freeze({
@@ -423,8 +432,18 @@
       facing: 1, // 1 = right, -1 = left
       onGround: false,
       standingPlatform: null,
+      touchingWall: 0, // -1 = left wall, 1 = right wall, 0 = none
+      touchingCeiling: false,
+      groundContact: {
+        grounded: false,
+        platformId: null,
+        platformKind: null,
+        surfaceY: null,
+        distanceToGround: Infinity,
+      },
       coyoteTimer: 0,
       dropThroughTimer: 0,
+      dropThroughPlatformId: null,
       respawnFlash: 0,
 
       // Animation state
@@ -537,7 +556,7 @@
 
     // Structured playable ground surfaces & platforms (ready for collision physics)
     const platforms = [
-      // Ground banks anchoring the basin left & right
+      // Ground banks anchoring the basin left & right (fully solid)
       {
         id: "ground_left_bank",
         kind: "ground_bank",
@@ -546,6 +565,8 @@
         y: 506,
         width: 222,
         height: 230,
+        solid: true,
+        oneWay: false,
         edgeStyle: "cragged",
         glow: 0.35,
       },
@@ -557,10 +578,12 @@
         y: 498,
         width: 222,
         height: 238,
+        solid: true,
+        oneWay: false,
         edgeStyle: "cragged",
         glow: 0.4,
       },
-      // Elevated sinter ledges flanking the basin cliffs
+      // Elevated sinter ledges flanking the basin cliffs (one-way jump-through)
       {
         id: "ledge_left_upper",
         kind: "sinter_ledge",
@@ -569,6 +592,8 @@
         y: 398,
         width: 176,
         height: 26,
+        solid: false,
+        oneWay: true,
         glow: 0.25,
       },
       {
@@ -579,9 +604,11 @@
         y: 390,
         width: 178,
         height: 26,
+        solid: false,
+        oneWay: true,
         glow: 0.3,
       },
-      // Stepping wet basalt slabs floating just above the boiling pool
+      // Stepping wet basalt slabs anchored in the pool (fully solid stone)
       {
         id: "slab_west",
         kind: "basalt_slab",
@@ -590,6 +617,8 @@
         y: 548,
         width: 146,
         height: 30,
+        solid: true,
+        oneWay: false,
         glow: 0.55,
       },
       {
@@ -600,6 +629,8 @@
         y: 526,
         width: 132,
         height: 28,
+        solid: true,
+        oneWay: false,
         glow: 0.65,
       },
       {
@@ -610,6 +641,8 @@
         y: 524,
         width: 134,
         height: 28,
+        solid: true,
+        oneWay: false,
         glow: 0.6,
       },
       {
@@ -620,9 +653,11 @@
         y: 546,
         width: 146,
         height: 30,
+        solid: true,
+        oneWay: false,
         glow: 0.5,
       },
-      // Central ritual/carillon altar stone rising around the middle vent
+      // Central ritual/carillon altar stone rising around the middle vent (one-way)
       {
         id: "altar_center",
         kind: "altar",
@@ -631,9 +666,11 @@
         y: 472,
         width: 156,
         height: 34,
+        solid: false,
+        oneWay: true,
         glow: 0.85,
       },
-      // Weathered riveted-iron catwalk bridges connecting the mid-level ledges
+      // Weathered riveted-iron catwalk bridges connecting the mid-level ledges (one-way)
       {
         id: "catwalk_west",
         kind: "catwalk",
@@ -642,6 +679,8 @@
         y: 432,
         width: 196,
         height: 16,
+        solid: false,
+        oneWay: true,
         glow: 0.15,
       },
       {
@@ -652,6 +691,8 @@
         y: 428,
         width: 196,
         height: 16,
+        solid: false,
+        oneWay: true,
         glow: 0.15,
       },
     ];
@@ -750,6 +791,7 @@
     game.elapsed = 0;
     game.entities = createWorldEntities();
     game.player = createPlayer();
+    updateGroundDetection(game.player, null);
     syncHud();
   }
 
@@ -784,14 +826,168 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 7. Fixed-Timestep Simulation Update
+  // 7. Fixed-Timestep Simulation, Swept AABB Collisions & Ground Detection
   // ---------------------------------------------------------------------------
+
+  function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+  }
+
+  function isPlatformIgnored(p, plat) {
+    return plat.oneWay && p.dropThroughTimer > 0 && p.dropThroughPlatformId === plat.id;
+  }
+
+  function resolveHorizontalCollisions(p, prevX) {
+    p.touchingWall = 0;
+
+    // World horizontal boundaries
+    if (p.x < 8) {
+      p.x = 8;
+      p.vx = Math.max(0, p.vx);
+      p.touchingWall = -1;
+    } else if (p.x + p.width > CONFIG.WIDTH - 8) {
+      p.x = CONFIG.WIDTH - 8 - p.width;
+      p.vx = Math.min(0, p.vx);
+      p.touchingWall = 1;
+    }
+
+    const prevLeft = prevX;
+    const prevRight = prevX + p.width;
+
+    for (const plat of game.entities.platforms) {
+      if (!plat.solid) continue;
+      if (!rectsOverlap(p.x, p.y, p.width, p.height, plat.x, plat.y, plat.width, plat.height)) {
+        continue;
+      }
+
+      // Skip tiny bottom-edge overlaps so landing on corners never snags sideways
+      if (p.y + p.height - plat.y <= 4) {
+        continue;
+      }
+
+      if (p.vx >= 0 && prevRight <= plat.x + 2) {
+        p.x = plat.x - p.width;
+        p.vx = 0;
+        p.touchingWall = 1;
+      } else if (p.vx <= 0 && prevLeft >= plat.x + plat.width - 2) {
+        p.x = plat.x + plat.width;
+        p.vx = 0;
+        p.touchingWall = -1;
+      } else {
+        // Penetration fallback: push out along the shallowest horizontal side
+        const pushLeft = p.x + p.width - plat.x;
+        const pushRight = plat.x + plat.width - p.x;
+        if (pushLeft < pushRight) {
+          p.x = plat.x - p.width;
+          if (p.vx > 0) p.vx = 0;
+          p.touchingWall = 1;
+        } else {
+          p.x = plat.x + plat.width;
+          if (p.vx < 0) p.vx = 0;
+          p.touchingWall = -1;
+        }
+      }
+    }
+  }
+
+  function resolveVerticalCollisions(p, prevY) {
+    p.touchingCeiling = false;
+
+    // World ceiling clamp
+    if (p.y < 0) {
+      p.y = 0;
+      if (p.vy < 0) p.vy = 0;
+      p.touchingCeiling = true;
+    }
+
+    const prevTop = prevY;
+    const prevBottom = prevY + p.height;
+    const inset = PLAYER_CONFIG.FOOT_INSET;
+    const footLeft = p.x + inset;
+    const footRight = p.x + p.width - inset;
+
+    let landedPlatform = null;
+
+    for (const plat of game.entities.platforms) {
+      if (isPlatformIgnored(p, plat)) continue;
+      if (footRight <= plat.x || footLeft >= plat.x + plat.width) continue;
+
+      if (p.vy >= 0) {
+        const nextBottom = p.y + p.height;
+        const snapLimit = plat.oneWay
+          ? plat.y + PLAYER_CONFIG.ONE_WAY_SNAP_TOLERANCE
+          : plat.y + Math.max(PLAYER_CONFIG.ONE_WAY_SNAP_TOLERANCE, p.vy * CONFIG.FIXED_STEP + 4);
+
+        if (prevBottom <= snapLimit && nextBottom >= plat.y) {
+          if (!landedPlatform || plat.y < landedPlatform.y) {
+            p.y = plat.y - p.height;
+            p.vy = 0;
+            landedPlatform = plat;
+          }
+        }
+      } else if (plat.solid) {
+        // Solid ceiling collision prevents jumping up through solid rock overhangs
+        if (prevTop >= plat.y + plat.height - 4 && p.y <= plat.y + plat.height) {
+          p.y = plat.y + plat.height;
+          p.vy = 0;
+          p.touchingCeiling = true;
+        }
+      }
+    }
+
+    return landedPlatform;
+  }
+
+  function updateGroundDetection(p, landedPlatform) {
+    const inset = PLAYER_CONFIG.FOOT_INSET;
+    const probeX = p.x + inset;
+    const probeW = p.width - inset * 2;
+    const probeY = p.y + p.height;
+    const probeH = PLAYER_CONFIG.GROUND_PROBE_DEPTH;
+
+    let standing = landedPlatform;
+
+    // Dedicated foot-probe sensor keeps ground detection rock-solid even when vy === 0
+    if (!standing && p.vy >= 0) {
+      for (const plat of game.entities.platforms) {
+        if (isPlatformIgnored(p, plat)) continue;
+        if (
+          rectsOverlap(probeX, probeY - 1, probeW, probeH + 1, plat.x, plat.y, plat.width, 6) &&
+          Math.abs(probeY - plat.y) <= probeH + 1
+        ) {
+          standing = plat;
+          p.y = plat.y - p.height;
+          p.vy = 0;
+          break;
+        }
+      }
+    }
+
+    // Ray-probe downward for nearest surface beneath feet (shadow & distance readout)
+    let nearestSurfaceY = CONFIG.WATER_LEVEL_Y + 4;
+    let nearestPlat = null;
+    for (const plat of game.entities.platforms) {
+      if (isPlatformIgnored(p, plat)) continue;
+      if (probeX + probeW <= plat.x || probeX >= plat.x + plat.width) continue;
+      if (plat.y >= probeY - 1 && plat.y < nearestSurfaceY) {
+        nearestSurfaceY = plat.y;
+        nearestPlat = plat;
+      }
+    }
+
+    p.onGround = standing !== null;
+    p.standingPlatform = standing;
+    p.groundContact.grounded = p.onGround;
+    p.groundContact.platformId = standing ? standing.id : (nearestPlat ? nearestPlat.id : null);
+    p.groundContact.platformKind = standing ? standing.kind : (nearestPlat ? nearestPlat.kind : "water");
+    p.groundContact.surfaceY = standing ? standing.y : nearestSurfaceY;
+    p.groundContact.distanceToGround = Math.max(0, p.groundContact.surfaceY - probeY);
+  }
 
   function updatePlayer(dt) {
     const p = game.player;
     if (!p) return;
 
-    // On the title screen keep the character breathing idly on the left bank
     const canControl = game.state === GAME_STATE.PLAYING;
     const moveAxis = canControl ? input.getMoveAxis() : 0;
     const jumpHeld = canControl ? input.isJumpHeld() : false;
@@ -802,6 +998,9 @@
     }
     if (p.dropThroughTimer > 0) {
       p.dropThroughTimer = Math.max(0, p.dropThroughTimer - dt);
+      if (p.dropThroughTimer === 0) {
+        p.dropThroughPlatformId = null;
+      }
     }
     if (p.respawnFlash > 0) {
       p.respawnFlash = Math.max(0, p.respawnFlash - dt);
@@ -810,8 +1009,16 @@
       p.landTimer = Math.max(0, p.landTimer - dt);
     }
 
-    // Horizontal acceleration & friction
-    const accel = p.onGround ? PLAYER_CONFIG.GROUND_ACCEL : PLAYER_CONFIG.AIR_ACCEL;
+    // Responsive horizontal movement with snap-turn boost & apex air control
+    const nearApex = !p.onGround && Math.abs(p.vy) < PLAYER_CONFIG.APEX_THRESHOLD;
+    const reversing = moveAxis !== 0 && p.vx !== 0 && Math.sign(p.vx) !== moveAxis;
+    let accel;
+    if (p.onGround) {
+      accel = reversing ? PLAYER_CONFIG.GROUND_TURN_ACCEL : PLAYER_CONFIG.GROUND_ACCEL;
+    } else {
+      accel = reversing ? PLAYER_CONFIG.AIR_TURN_ACCEL : PLAYER_CONFIG.AIR_ACCEL;
+      if (nearApex) accel *= PLAYER_CONFIG.APEX_AIR_ACCEL_MULT;
+    }
     const decel = p.onGround ? PLAYER_CONFIG.GROUND_FRICTION : PLAYER_CONFIG.AIR_DRAG;
 
     if (moveAxis !== 0) {
@@ -826,19 +1033,21 @@
       p.vx -= Math.sign(p.vx) * decel * dt;
     }
 
-    // One-way platform drop-through when pressing Down/S
+    // Targeted one-way platform drop-through (only disables the platform beneath feet)
     if (
       canControl &&
       dropHeld &&
       p.onGround &&
       p.standingPlatform &&
-      p.standingPlatform.kind !== "ground_bank"
+      p.standingPlatform.oneWay
     ) {
-      p.dropThroughTimer = 0.22;
+      p.dropThroughPlatformId = p.standingPlatform.id;
+      p.dropThroughTimer = PLAYER_CONFIG.DROP_THROUGH_TIME;
       p.onGround = false;
       p.standingPlatform = null;
+      p.coyoteTimer = 0;
       p.y += 4;
-      p.vy = 60;
+      p.vy = 85;
     }
 
     // Coyote time allows forgiving jumps right after stepping off a ledge
@@ -871,52 +1080,29 @@
     }
     input.jumpHeldPrev = jumpHeld;
 
-    // Gravity (heavier descent for crisp platforming feel)
-    const gravMult = p.vy > 0 ? PLAYER_CONFIG.FALL_GRAVITY_MULT : 1;
+    // Asymmetric gravity with subtle apex hang-time for crisp platform landings
+    let gravMult = 1;
+    if (nearApex) {
+      gravMult = PLAYER_CONFIG.APEX_GRAVITY_MULT;
+    } else if (p.vy > 0) {
+      gravMult = PLAYER_CONFIG.FALL_GRAVITY_MULT;
+    }
     p.vy = Math.min(PLAYER_CONFIG.MAX_FALL_SPEED, p.vy + PLAYER_CONFIG.GRAVITY * gravMult * dt);
 
-    // Move horizontally & resolve solid ground bank cliff walls
-    p.x += p.vx * dt;
-    p.x = Math.max(8, Math.min(CONFIG.WIDTH - p.width - 8, p.x));
-
-    for (const plat of game.entities.platforms) {
-      if (plat.kind !== "ground_bank") continue;
-      const overlapY = p.y + p.height > plat.y + 8 && p.y < plat.y + plat.height;
-      if (!overlapY) continue;
-
-      if (p.vx > 0 && p.x + p.width > plat.x && p.x < plat.x) {
-        p.x = plat.x - p.width;
-        p.vx = 0;
-      } else if (p.vx < 0 && p.x < plat.x + plat.width && p.x + p.width > plat.x + plat.width) {
-        p.x = plat.x + plat.width;
-        p.vx = 0;
-      }
-    }
-
-    // Move vertically & resolve platform top surfaces
-    const prevBottom = p.y + p.height;
+    // Axis-separated swept AABB movement & collision resolution
+    const prevX = p.x;
+    const prevY = p.y;
     const wasOnGround = p.onGround;
     const impactVy = p.vy;
+
+    p.x += p.vx * dt;
+    resolveHorizontalCollisions(p, prevX);
+
     p.y += p.vy * dt;
-    p.onGround = false;
-    p.standingPlatform = null;
+    const landedPlatform = resolveVerticalCollisions(p, prevY);
 
-    if (p.vy >= 0) {
-      for (const plat of game.entities.platforms) {
-        if (plat.kind !== "ground_bank" && p.dropThroughTimer > 0) continue;
-        const overlapX = p.x + p.width > plat.x + 3 && p.x < plat.x + plat.width - 3;
-        if (!overlapX) continue;
-
-        const nextBottom = p.y + p.height;
-        if (prevBottom <= plat.y + 10 && nextBottom >= plat.y) {
-          p.y = plat.y - p.height;
-          p.vy = 0;
-          p.onGround = true;
-          p.standingPlatform = plat;
-          break;
-        }
-      }
-    }
+    // Dedicated foot-probe ground detection & downward surface projection
+    updateGroundDetection(p, landedPlatform);
 
     // Landing impact squash & dust puff
     if (!wasOnGround && p.onGround && impactVy > 130) {
@@ -945,9 +1131,13 @@
       p.vx = 0;
       p.vy = 0;
       p.facing = 1;
-      p.onGround = true;
-      p.coyoteTimer = PLAYER_CONFIG.COYOTE_TIME;
+      p.touchingWall = 0;
+      p.touchingCeiling = false;
+      p.dropThroughTimer = 0;
+      p.dropThroughPlatformId = null;
       p.respawnFlash = 0.65;
+      updateGroundDetection(p, null);
+      p.coyoteTimer = PLAYER_CONFIG.COYOTE_TIME;
     }
 
     // Smooth squash & stretch recovery toward (1, 1)
@@ -1771,11 +1961,16 @@
     c.arc(lanternWorldX, lanternWorldY, lanternRadius, 0, Math.PI * 2);
     c.fill();
 
-    // Soft ground contact shadow when grounded
-    if (p.onGround) {
-      c.fillStyle = "rgba(0, 0, 0, 0.45)";
+    // Projected ground contact shadow (shrinks & fades with height above surface)
+    if (p.groundContact.surfaceY !== null) {
+      const dist = Math.min(180, p.groundContact.distanceToGround);
+      const t = 1 - dist / 180;
+      const shadowAlpha = 0.12 + t * 0.34;
+      const shadowRx = 6 + t * 8;
+      const shadowRy = 1.8 + t * 2;
+      c.fillStyle = `rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`;
       c.beginPath();
-      c.ellipse(footX, footY + 1, 14, 3.8, 0, 0, Math.PI * 2);
+      c.ellipse(footX, p.groundContact.surfaceY + 1, shadowRx, shadowRy, 0, 0, Math.PI * 2);
       c.fill();
     }
 
@@ -2013,25 +2208,44 @@
   function renderDebugOverlay(c) {
     if (!game.debug) return;
 
-    // Highlight structured platform/ground collision bounds
+    // Highlight structured platform/ground collision bounds (solid vs one-way)
     c.save();
     c.font = '10px ui-monospace, "Cascadia Code", Consolas, monospace';
     c.textBaseline = "bottom";
     for (const plat of game.entities.platforms) {
-      c.strokeStyle = plat.kind === "ground_bank"
-        ? "rgba(235, 198, 92, 0.85)"
+      c.strokeStyle = plat.solid
+        ? "rgba(235, 198, 92, 0.9)"
         : "rgba(116, 214, 178, 0.85)";
-      c.lineWidth = 1.5;
+      c.lineWidth = plat.solid ? 1.8 : 1.3;
+      if (!plat.solid) {
+        c.setLineDash([5, 3]);
+      } else {
+        c.setLineDash([]);
+      }
       c.strokeRect(plat.x, plat.y, plat.width, plat.height);
-      c.fillStyle = "rgba(196, 232, 206, 0.9)";
-      c.fillText(`${plat.id} (${plat.kind})`, Math.max(4, plat.x + 4), plat.y - 3);
+      c.fillStyle = plat.solid ? "rgba(244, 216, 134, 0.92)" : "rgba(186, 232, 210, 0.9)";
+      c.fillText(`${plat.id} [${plat.solid ? "SOLID" : "1-WAY"}]`, Math.max(4, plat.x + 4), plat.y - 3);
     }
-    // Highlight playable character hitbox & velocity vector
+    c.setLineDash([]);
+    // Highlight playable character hitbox, foot ground-probe & velocity vector
     if (game.player) {
       const p = game.player;
       c.strokeStyle = "rgba(242, 200, 112, 0.9)";
       c.lineWidth = 1.5;
       c.strokeRect(p.x, p.y, p.width, p.height);
+
+      // Foot ground-detection sensor box
+      const inset = PLAYER_CONFIG.FOOT_INSET;
+      c.fillStyle = p.onGround
+        ? "rgba(92, 240, 144, 0.65)"
+        : "rgba(255, 110, 100, 0.55)";
+      c.fillRect(
+        p.x + inset,
+        p.y + p.height,
+        p.width - inset * 2,
+        PLAYER_CONFIG.GROUND_PROBE_DEPTH
+      );
+
       c.beginPath();
       c.moveTo(p.x + p.width * 0.5, p.y + p.height * 0.5);
       c.lineTo(p.x + p.width * 0.5 + p.vx * 0.12, p.y + p.height * 0.5 + p.vy * 0.08);
@@ -2041,13 +2255,16 @@
     c.restore();
 
     const p = game.player;
+    const contactText = p
+      ? `${p.onGround ? "GND" : "AIR"} (${p.groundContact.platformKind || "none"} d=${Math.round(p.groundContact.distanceToGround)}px)`
+      : "-";
     const lines = [
       `STATE: ${game.state}`,
       `FPS: ${game.fps.toFixed(0)}`,
-      `LOGICAL: ${CONFIG.WIDTH}x${CONFIG.HEIGHT}`,
-      `BUFFER: ${dom.canvas.width}x${dom.canvas.height} (DPR ${viewport.dpr.toFixed(2)})`,
       `PLAYER: ${p ? `${Math.round(p.x)},${Math.round(p.y)} [${p.animState}]` : "-"}`,
-      `VEL: ${p ? `${Math.round(p.vx)}, ${Math.round(p.vy)} ${p.onGround ? "GND" : "AIR"}` : "-"}`,
+      `VEL: ${p ? `${Math.round(p.vx)}, ${Math.round(p.vy)} WALL:${p.touchingWall}` : "-"}`,
+      `GROUND: ${contactText}`,
+      `COYOTE: ${p ? p.coyoteTimer.toFixed(2) : "0.00"}s  BUF: ${input.jumpBufferTimer.toFixed(2)}s`,
       `TIME: ${game.elapsed.toFixed(2)}s`,
     ];
 
