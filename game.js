@@ -27,6 +27,25 @@
     PARALLAX_RANGE_Y: 8,
   });
 
+  const PLAYER_CONFIG = Object.freeze({
+    WIDTH: 28,
+    HEIGHT: 50,
+    SPAWN_X: 96,
+    SPAWN_Y: 456, // Rests flush on ground_left_bank (y: 506)
+    MOVE_SPEED: 265,
+    GROUND_ACCEL: 2400,
+    GROUND_FRICTION: 2200,
+    AIR_ACCEL: 1550,
+    AIR_DRAG: 340,
+    GRAVITY: 1500,
+    FALL_GRAVITY_MULT: 1.32,
+    MAX_FALL_SPEED: 820,
+    JUMP_VELOCITY: -615,
+    JUMP_CUT_MULT: 0.48,
+    COYOTE_TIME: 0.11,
+    JUMP_BUFFER_TIME: 0.12,
+  });
+
   const GAME_STATE = Object.freeze({
     MENU: "MENU",
     PLAYING: "PLAYING",
@@ -75,6 +94,15 @@
     foregroundDark: "#030506",
     hudDebugBg: "rgba(5, 9, 10, 0.78)",
     hudDebugText: "#c2d8c7",
+
+    // Playable wanderer character
+    playerCloak: "#1d2726",
+    playerCloakShade: "#0e1515",
+    playerCloakRim: "#4d6157",
+    playerBoot: "#121515",
+    playerHoodVoid: "#060909",
+    playerEye: "#e8e3be",
+    playerLanternGlow: "rgba(232, 198, 108, 0.34)",
   });
 
   // Deterministic pseudo-random generator for repeatable scenery details
@@ -181,6 +209,8 @@
 
   const input = {
     keys: new Set(),
+    jumpBufferTimer: 0,
+    jumpHeldPrev: false,
     pointer: {
       x: CONFIG.WIDTH * 0.5,
       y: CONFIG.HEIGHT * 0.5,
@@ -190,8 +220,25 @@
     isDown(code) {
       return this.keys.has(code);
     },
+    getMoveAxis() {
+      const left = this.isDown("ArrowLeft") || this.isDown("KeyA") ? 1 : 0;
+      const right = this.isDown("ArrowRight") || this.isDown("KeyD") ? 1 : 0;
+      return right - left;
+    },
+    isJumpHeld() {
+      return (
+        this.isDown("Space") ||
+        this.isDown("ArrowUp") ||
+        this.isDown("KeyW")
+      );
+    },
+    isDropHeld() {
+      return this.isDown("ArrowDown") || this.isDown("KeyS");
+    },
     clear() {
       this.keys.clear();
+      this.jumpBufferTimer = 0;
+      this.jumpHeldPrev = false;
       this.pointer.down = false;
     },
   };
@@ -221,7 +268,8 @@
       return;
     }
 
-    if (code === "KeyD") {
+    if (code === "Backquote" || code === "F3") {
+      event.preventDefault();
       game.debug = !game.debug;
       return;
     }
@@ -236,6 +284,10 @@
     if (game.state === GAME_STATE.PLAYING) {
       if (code === "KeyP" || code === "Escape") {
         setState(GAME_STATE.PAUSED);
+        return;
+      }
+      if (code === "Space" || code === "ArrowUp" || code === "KeyW") {
+        input.jumpBufferTimer = PLAYER_CONFIG.JUMP_BUFFER_TIME;
       }
       return;
     }
@@ -340,6 +392,7 @@
       lightningCooldown: 7.5,
       thunderPulse: 0,
     },
+    player: null,
     entities: {
       stars: [],
       calderaFarPoints: [],
@@ -351,12 +404,65 @@
       platforms: [],
       chains: [],
       steamParticles: [],
+      dustParticles: [],
       ashMotes: [],
       bubbles: [],
       fogBanks: [],
       foregroundRocks: [],
     },
   };
+
+  function createPlayer() {
+    return {
+      x: PLAYER_CONFIG.SPAWN_X,
+      y: PLAYER_CONFIG.SPAWN_Y,
+      width: PLAYER_CONFIG.WIDTH,
+      height: PLAYER_CONFIG.HEIGHT,
+      vx: 0,
+      vy: 0,
+      facing: 1, // 1 = right, -1 = left
+      onGround: false,
+      standingPlatform: null,
+      coyoteTimer: 0,
+      dropThroughTimer: 0,
+      respawnFlash: 0,
+
+      // Animation state
+      animState: "idle", // idle | run | jump | fall | land
+      animTime: 0,
+      runCycle: 0,
+      stepDustAccum: 0,
+      landTimer: 0,
+      scaleX: 1,
+      scaleY: 1,
+      cloakAngle: 0,
+      lanternSwing: 0,
+      blinkTimer: 2.8,
+      isBlinking: false,
+    };
+  }
+
+  function spawnDustBurst(x, y, count, options = {}) {
+    const spreadX = options.spreadX ?? 75;
+    const minVy = options.minVy ?? -85;
+    const maxVy = options.maxVy ?? -20;
+    const color = options.color ?? "178, 188, 156";
+    const baseRadius = options.radius ?? 4;
+
+    for (let i = 0; i < count; i++) {
+      const side = count > 1 ? (i / (count - 1)) * 2 - 1 : 0;
+      game.entities.dustParticles.push({
+        x: x + side * 6 + (Math.random() - 0.5) * 6,
+        y: y - Math.random() * 4,
+        vx: side * spreadX * (0.5 + Math.random() * 0.7) + (Math.random() - 0.5) * 24,
+        vy: minVy + Math.random() * (maxVy - minVy),
+        radius: baseRadius + Math.random() * 3.5,
+        age: 0,
+        lifetime: 0.28 + Math.random() * 0.24,
+        color,
+      });
+    }
+  }
 
   /**
    * Builds the layered geothermal basin scenery and structured platform geometry.
@@ -631,6 +737,7 @@
       platforms,
       chains,
       steamParticles,
+      dustParticles: [],
       ashMotes,
       bubbles,
       fogBanks,
@@ -642,6 +749,7 @@
     game.score = 0;
     game.elapsed = 0;
     game.entities = createWorldEntities();
+    game.player = createPlayer();
     syncHud();
   }
 
@@ -679,6 +787,239 @@
   // 7. Fixed-Timestep Simulation Update
   // ---------------------------------------------------------------------------
 
+  function updatePlayer(dt) {
+    const p = game.player;
+    if (!p) return;
+
+    // On the title screen keep the character breathing idly on the left bank
+    const canControl = game.state === GAME_STATE.PLAYING;
+    const moveAxis = canControl ? input.getMoveAxis() : 0;
+    const jumpHeld = canControl ? input.isJumpHeld() : false;
+    const dropHeld = canControl ? input.isDropHeld() : false;
+
+    if (input.jumpBufferTimer > 0) {
+      input.jumpBufferTimer = Math.max(0, input.jumpBufferTimer - dt);
+    }
+    if (p.dropThroughTimer > 0) {
+      p.dropThroughTimer = Math.max(0, p.dropThroughTimer - dt);
+    }
+    if (p.respawnFlash > 0) {
+      p.respawnFlash = Math.max(0, p.respawnFlash - dt);
+    }
+    if (p.landTimer > 0) {
+      p.landTimer = Math.max(0, p.landTimer - dt);
+    }
+
+    // Horizontal acceleration & friction
+    const accel = p.onGround ? PLAYER_CONFIG.GROUND_ACCEL : PLAYER_CONFIG.AIR_ACCEL;
+    const decel = p.onGround ? PLAYER_CONFIG.GROUND_FRICTION : PLAYER_CONFIG.AIR_DRAG;
+
+    if (moveAxis !== 0) {
+      p.vx += moveAxis * accel * dt;
+      if (Math.abs(p.vx) > PLAYER_CONFIG.MOVE_SPEED) {
+        p.vx = Math.sign(p.vx) * PLAYER_CONFIG.MOVE_SPEED;
+      }
+      p.facing = moveAxis;
+    } else if (Math.abs(p.vx) <= decel * dt) {
+      p.vx = 0;
+    } else {
+      p.vx -= Math.sign(p.vx) * decel * dt;
+    }
+
+    // One-way platform drop-through when pressing Down/S
+    if (
+      canControl &&
+      dropHeld &&
+      p.onGround &&
+      p.standingPlatform &&
+      p.standingPlatform.kind !== "ground_bank"
+    ) {
+      p.dropThroughTimer = 0.22;
+      p.onGround = false;
+      p.standingPlatform = null;
+      p.y += 4;
+      p.vy = 60;
+    }
+
+    // Coyote time allows forgiving jumps right after stepping off a ledge
+    if (p.onGround) {
+      p.coyoteTimer = PLAYER_CONFIG.COYOTE_TIME;
+    } else {
+      p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
+    }
+
+    // Execute buffered jump if grounded or inside coyote window
+    if (canControl && input.jumpBufferTimer > 0 && p.coyoteTimer > 0) {
+      p.vy = PLAYER_CONFIG.JUMP_VELOCITY;
+      p.onGround = false;
+      p.standingPlatform = null;
+      p.coyoteTimer = 0;
+      input.jumpBufferTimer = 0;
+      p.scaleX = 0.82;
+      p.scaleY = 1.2;
+      p.landTimer = 0;
+      spawnDustBurst(p.x + p.width * 0.5, p.y + p.height, 6, {
+        spreadX: 85,
+        minVy: -65,
+        maxVy: -15,
+      });
+    }
+
+    // Variable jump height (short-hop when releasing jump while ascending)
+    if (!jumpHeld && input.jumpHeldPrev && p.vy < -180) {
+      p.vy *= PLAYER_CONFIG.JUMP_CUT_MULT;
+    }
+    input.jumpHeldPrev = jumpHeld;
+
+    // Gravity (heavier descent for crisp platforming feel)
+    const gravMult = p.vy > 0 ? PLAYER_CONFIG.FALL_GRAVITY_MULT : 1;
+    p.vy = Math.min(PLAYER_CONFIG.MAX_FALL_SPEED, p.vy + PLAYER_CONFIG.GRAVITY * gravMult * dt);
+
+    // Move horizontally & resolve solid ground bank cliff walls
+    p.x += p.vx * dt;
+    p.x = Math.max(8, Math.min(CONFIG.WIDTH - p.width - 8, p.x));
+
+    for (const plat of game.entities.platforms) {
+      if (plat.kind !== "ground_bank") continue;
+      const overlapY = p.y + p.height > plat.y + 8 && p.y < plat.y + plat.height;
+      if (!overlapY) continue;
+
+      if (p.vx > 0 && p.x + p.width > plat.x && p.x < plat.x) {
+        p.x = plat.x - p.width;
+        p.vx = 0;
+      } else if (p.vx < 0 && p.x < plat.x + plat.width && p.x + p.width > plat.x + plat.width) {
+        p.x = plat.x + plat.width;
+        p.vx = 0;
+      }
+    }
+
+    // Move vertically & resolve platform top surfaces
+    const prevBottom = p.y + p.height;
+    const wasOnGround = p.onGround;
+    const impactVy = p.vy;
+    p.y += p.vy * dt;
+    p.onGround = false;
+    p.standingPlatform = null;
+
+    if (p.vy >= 0) {
+      for (const plat of game.entities.platforms) {
+        if (plat.kind !== "ground_bank" && p.dropThroughTimer > 0) continue;
+        const overlapX = p.x + p.width > plat.x + 3 && p.x < plat.x + plat.width - 3;
+        if (!overlapX) continue;
+
+        const nextBottom = p.y + p.height;
+        if (prevBottom <= plat.y + 10 && nextBottom >= plat.y) {
+          p.y = plat.y - p.height;
+          p.vy = 0;
+          p.onGround = true;
+          p.standingPlatform = plat;
+          break;
+        }
+      }
+    }
+
+    // Landing impact squash & dust puff
+    if (!wasOnGround && p.onGround && impactVy > 130) {
+      const intensity = Math.min(1, impactVy / 680);
+      p.scaleX = 1 + 0.24 * intensity;
+      p.scaleY = 1 - 0.22 * intensity;
+      p.landTimer = 0.14;
+      spawnDustBurst(p.x + p.width * 0.5, p.y + p.height, Math.round(5 + intensity * 4), {
+        spreadX: 95 + intensity * 40,
+        minVy: -90,
+        maxVy: -20,
+      });
+    }
+
+    // Boiling pool fall splash & safe respawn on the left basalt bank
+    if (p.y > CONFIG.WATER_LEVEL_Y + 26) {
+      spawnDustBurst(p.x + p.width * 0.5, CONFIG.WATER_LEVEL_Y + 4, 14, {
+        spreadX: 140,
+        minVy: -220,
+        maxVy: -60,
+        color: "198, 210, 148",
+        radius: 6,
+      });
+      p.x = PLAYER_CONFIG.SPAWN_X;
+      p.y = PLAYER_CONFIG.SPAWN_Y;
+      p.vx = 0;
+      p.vy = 0;
+      p.facing = 1;
+      p.onGround = true;
+      p.coyoteTimer = PLAYER_CONFIG.COYOTE_TIME;
+      p.respawnFlash = 0.65;
+    }
+
+    // Smooth squash & stretch recovery toward (1, 1)
+    const squashRate = Math.min(1, dt * 13);
+    p.scaleX += (1 - p.scaleX) * squashRate;
+    p.scaleY += (1 - p.scaleY) * squashRate;
+
+    // Animation state machine & procedural limb/cloak motion
+    p.animTime += dt;
+    if (!p.onGround) {
+      p.animState = p.vy < 0 ? "jump" : "fall";
+    } else if (p.landTimer > 0 && Math.abs(p.vx) < 40) {
+      p.animState = "land";
+    } else if (Math.abs(p.vx) > 22) {
+      p.animState = "run";
+      const speedRatio = Math.abs(p.vx) / PLAYER_CONFIG.MOVE_SPEED;
+      p.runCycle += dt * (8.5 + speedRatio * 5.2);
+      p.stepDustAccum += dt * speedRatio;
+      if (p.stepDustAccum >= 0.22) {
+        p.stepDustAccum = 0;
+        spawnDustBurst(p.x + p.width * 0.5 - p.facing * 5, p.y + p.height, 2, {
+          spreadX: 38,
+          minVy: -42,
+          maxVy: -10,
+          radius: 3,
+        });
+      }
+    } else {
+      p.animState = "idle";
+      p.stepDustAccum = 0.16;
+    }
+
+    // Secondary motion in local facing space (+angle trails backward/left & up)
+    const forwardSpeedNorm = Math.min(1, Math.abs(p.vx) / PLAYER_CONFIG.MOVE_SPEED);
+    const windBreeze = Math.sin(game.simTime * 2.4) * 0.09;
+    const targetCloak = p.onGround
+      ? 0.08 + forwardSpeedNorm * 0.48 + windBreeze
+      : Math.max(-0.18, Math.min(0.95, 0.25 + p.vy * 0.0011 + forwardSpeedNorm * 0.25));
+    p.cloakAngle += (targetCloak - p.cloakAngle) * Math.min(1, dt * 10);
+
+    const targetLantern = 0.06 + forwardSpeedNorm * 0.34 + Math.sin(game.simTime * 2.1) * 0.07;
+    p.lanternSwing += (targetLantern - p.lanternSwing) * Math.min(1, dt * 8);
+
+    // Occasional subtle eye blink
+    p.blinkTimer -= dt;
+    if (p.blinkTimer <= 0) {
+      if (p.isBlinking) {
+        p.isBlinking = false;
+        p.blinkTimer = 2.4 + Math.random() * 3.8;
+      } else {
+        p.isBlinking = true;
+        p.blinkTimer = 0.11;
+      }
+    }
+  }
+
+  function updateDustParticles(dt) {
+    const list = game.entities.dustParticles;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const d = list[i];
+      d.age += dt;
+      if (d.age >= d.lifetime) {
+        list.splice(i, 1);
+        continue;
+      }
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vx *= Math.max(0, 1 - dt * 4.5);
+      d.vy += 120 * dt;
+    }
+  }
+
   function update(dt) {
     if (game.state === GAME_STATE.PAUSED) {
       return;
@@ -690,19 +1031,29 @@
       game.elapsed += dt;
     }
 
-    // Subtle parallax camera tracking (pointer + eerie breathing sway)
-    const idleX = Math.sin(game.simTime * 0.22) * 10;
-    const idleY = Math.cos(game.simTime * 0.17) * 3;
+    updatePlayer(dt);
+    updateDustParticles(dt);
+
+    // Subtle parallax camera tracking (player bias + pointer + eerie breathing sway)
+    const idleX = Math.sin(game.simTime * 0.22) * 8;
+    const idleY = Math.cos(game.simTime * 0.17) * 2.5;
+    const playerBiasX = game.player
+      ? ((game.player.x + game.player.width * 0.5) / CONFIG.WIDTH - 0.5) * 2 * 18
+      : 0;
+    const playerBiasY = game.player
+      ? ((game.player.y + game.player.height * 0.5) / CONFIG.HEIGHT - 0.65) * 8
+      : 0;
+
     if (input.pointer.inside) {
       const nx = (input.pointer.x / CONFIG.WIDTH - 0.5) * 2;
       const ny = (input.pointer.y / CONFIG.HEIGHT - 0.5) * 2;
-      game.camera.targetX = nx * CONFIG.PARALLAX_RANGE_X + idleX * 0.35;
-      game.camera.targetY = ny * CONFIG.PARALLAX_RANGE_Y + idleY * 0.35;
+      game.camera.targetX = playerBiasX * 0.72 + nx * (CONFIG.PARALLAX_RANGE_X * 0.45) + idleX * 0.2;
+      game.camera.targetY = playerBiasY * 0.6 + ny * (CONFIG.PARALLAX_RANGE_Y * 0.4) + idleY * 0.2;
     } else {
-      game.camera.targetX = idleX;
-      game.camera.targetY = idleY;
+      game.camera.targetX = playerBiasX + idleX * 0.45;
+      game.camera.targetY = playerBiasY + idleY * 0.45;
     }
-    const lerp = Math.min(1, dt * 3.2);
+    const lerp = Math.min(1, dt * 3.8);
     game.camera.x += (game.camera.targetX - game.camera.x) * lerp;
     game.camera.y += (game.camera.targetY - game.camera.y) * lerp;
 
@@ -1380,6 +1731,216 @@
     }
   }
 
+  function renderDustParticles(c) {
+    for (const d of game.entities.dustParticles) {
+      const t = d.age / d.lifetime;
+      const alpha = (1 - t) * 0.42;
+      const r = d.radius * (0.7 + t * 0.9);
+      c.fillStyle = `rgba(${d.color}, ${alpha.toFixed(3)})`;
+      c.beginPath();
+      c.arc(d.x, d.y, r, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+
+  function renderPlayer(c) {
+    const p = game.player;
+    if (!p) return;
+
+    const footX = p.x + p.width * 0.5;
+    const footY = p.y + p.height;
+
+    // Subtle flickering lantern glow projected around the wanderer
+    const flicker = 0.88 + 0.12 * Math.sin(game.simTime * 9.5) + 0.05 * Math.sin(game.simTime * 17.3);
+    const lanternWorldX = footX + p.facing * 15;
+    const lanternWorldY = footY - 24;
+    const lanternRadius = 112 * flicker;
+    const halo = c.createRadialGradient(
+      lanternWorldX,
+      lanternWorldY,
+      3,
+      lanternWorldX,
+      lanternWorldY,
+      lanternRadius
+    );
+    halo.addColorStop(0, `rgba(240, 210, 122, ${(0.3 * flicker).toFixed(3)})`);
+    halo.addColorStop(0.35, `rgba(182, 162, 78, ${(0.12 * flicker).toFixed(3)})`);
+    halo.addColorStop(1, "rgba(182, 162, 78, 0)");
+    c.fillStyle = halo;
+    c.beginPath();
+    c.arc(lanternWorldX, lanternWorldY, lanternRadius, 0, Math.PI * 2);
+    c.fill();
+
+    // Soft ground contact shadow when grounded
+    if (p.onGround) {
+      c.fillStyle = "rgba(0, 0, 0, 0.45)";
+      c.beginPath();
+      c.ellipse(footX, footY + 1, 14, 3.8, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // Brief respawn flicker after falling into the boiling pool
+    if (p.respawnFlash > 0 && Math.floor(p.respawnFlash * 16) % 2 === 0) {
+      return;
+    }
+
+    // Procedural animation offsets
+    const speedRatio = Math.min(1, Math.abs(p.vx) / PLAYER_CONFIG.MOVE_SPEED);
+    let bodyBob = Math.sin(p.animTime * 2.6) * 1.4;
+    let bodyLean = (Math.abs(p.vx) / PLAYER_CONFIG.MOVE_SPEED) * 0.14;
+    let leftLegAngle = 0;
+    let rightLegAngle = 0;
+    let armAngle = 0;
+
+    if (p.animState === "run") {
+      bodyBob = -Math.abs(Math.sin(p.runCycle)) * 4.2;
+      bodyLean = 0.16 * speedRatio;
+      leftLegAngle = Math.sin(p.runCycle) * 0.68;
+      rightLegAngle = -Math.sin(p.runCycle) * 0.68;
+      armAngle = -Math.sin(p.runCycle) * 0.25;
+    } else if (p.animState === "jump") {
+      bodyBob = -2;
+      bodyLean = 0.08 * speedRatio;
+      leftLegAngle = -0.45;
+      rightLegAngle = 0.35;
+      armAngle = -0.35;
+    } else if (p.animState === "fall") {
+      bodyBob = 0;
+      bodyLean = -0.05;
+      leftLegAngle = 0.28;
+      rightLegAngle = -0.22;
+      armAngle = -0.5;
+    } else if (p.animState === "land") {
+      bodyBob = 2.5;
+      bodyLean = 0.1;
+      leftLegAngle = 0.2;
+      rightLegAngle = -0.2;
+    }
+
+    c.save();
+    c.translate(footX, footY);
+    c.scale(p.facing * p.scaleX, p.scaleY);
+
+    // Back leg
+    c.save();
+    c.translate(-2, -16 + bodyBob * 0.4);
+    c.rotate(leftLegAngle);
+    c.fillStyle = "#0b0e0e";
+    c.fillRect(-3.5, 0, 7, 14);
+    c.fillRect(-3.5, 11, 9, 5);
+    c.restore();
+
+    // Front leg
+    c.save();
+    c.translate(2, -16 + bodyBob * 0.4);
+    c.rotate(rightLegAngle);
+    c.fillStyle = PALETTE.playerBoot;
+    c.fillRect(-3.5, 0, 7, 14);
+    c.fillRect(-3.5, 11, 9.5, 5);
+    c.restore();
+
+    // Torso, tattered cloak & hood tilted slightly with motion
+    c.save();
+    c.translate(0, -18 + bodyBob);
+    c.rotate(bodyLean);
+
+    // Fluttering tattered cloak tail behind the shoulders
+    c.save();
+    c.translate(-6, -15);
+    c.rotate(p.cloakAngle);
+    c.fillStyle = PALETTE.playerCloakShade;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.quadraticCurveTo(-14, 14, -18, 28);
+    c.lineTo(-9, 25);
+    c.lineTo(-4, 30);
+    c.lineTo(6, 18);
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    // Main hooded mantle / torso silhouette
+    c.fillStyle = PALETTE.playerCloak;
+    c.beginPath();
+    c.moveTo(-10, 4);
+    c.lineTo(-8, -16);
+    c.quadraticCurveTo(0, -20, 8, -15);
+    c.lineTo(10, 5);
+    c.lineTo(3, 3);
+    c.lineTo(-2, 7);
+    c.closePath();
+    c.fill();
+
+    // Subtle moonlight / sulfur rim highlight along the forward cloak edge
+    c.strokeStyle = PALETTE.playerCloakRim;
+    c.lineWidth = 1.4;
+    c.beginPath();
+    c.moveTo(8, -15);
+    c.lineTo(10, 4);
+    c.stroke();
+
+    // Tarnished brass shoulder clasp
+    c.fillStyle = PALETTE.brassHighlight;
+    c.beginPath();
+    c.arc(5, -14, 2.4, 0, Math.PI * 2);
+    c.fill();
+
+    // Deep pointed hood
+    c.fillStyle = PALETTE.playerCloak;
+    c.beginPath();
+    c.moveTo(-9, -15);
+    c.quadraticCurveTo(-11, -31, 1, -33);
+    c.quadraticCurveTo(11, -31, 10, -16);
+    c.closePath();
+    c.fill();
+
+    // Shadowed hood cavity
+    c.fillStyle = PALETTE.playerHoodVoid;
+    c.beginPath();
+    c.ellipse(4.2, -22.5, 5.2, 6.2, 0.1, 0, Math.PI * 2);
+    c.fill();
+
+    // Faint pale eyes peering from beneath the hood
+    if (!p.isBlinking) {
+      c.fillStyle = PALETTE.playerEye;
+      c.fillRect(5.2, -24, 2.4, 2);
+      c.fillStyle = "rgba(232, 227, 190, 0.65)";
+      c.fillRect(2.2, -23.6, 1.8, 1.6);
+    }
+
+    // Outstretched lantern arm & swinging brass bell-lantern
+    c.save();
+    c.translate(6, -12);
+    c.rotate(armAngle);
+    c.strokeStyle = PALETTE.playerCloakShade;
+    c.lineWidth = 4;
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(9, 4);
+    c.stroke();
+
+    c.translate(9, 4);
+    c.rotate(p.lanternSwing);
+    // Lantern bail & housing
+    c.strokeStyle = PALETTE.brassMid;
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.lineTo(0, 5);
+    c.stroke();
+    c.fillStyle = PALETTE.brassDark;
+    c.fillRect(-3.5, 4, 7, 2.5);
+    c.fillRect(-3.5, 11.5, 7, 2.2);
+    // Warm flickering lantern glass core
+    c.fillStyle = `rgba(248, 224, 134, ${(0.82 + flicker * 0.18).toFixed(3)})`;
+    c.fillRect(-2.6, 6.5, 5.2, 5);
+    c.restore();
+
+    c.restore(); // torso
+    c.restore(); // player root
+  }
+
   function renderAshAndEmbers(c) {
     for (const m of game.entities.ashMotes) {
       if (m.isEmber) {
@@ -1465,15 +2026,28 @@
       c.fillStyle = "rgba(196, 232, 206, 0.9)";
       c.fillText(`${plat.id} (${plat.kind})`, Math.max(4, plat.x + 4), plat.y - 3);
     }
+    // Highlight playable character hitbox & velocity vector
+    if (game.player) {
+      const p = game.player;
+      c.strokeStyle = "rgba(242, 200, 112, 0.9)";
+      c.lineWidth = 1.5;
+      c.strokeRect(p.x, p.y, p.width, p.height);
+      c.beginPath();
+      c.moveTo(p.x + p.width * 0.5, p.y + p.height * 0.5);
+      c.lineTo(p.x + p.width * 0.5 + p.vx * 0.12, p.y + p.height * 0.5 + p.vy * 0.08);
+      c.strokeStyle = "rgba(255, 128, 108, 0.9)";
+      c.stroke();
+    }
     c.restore();
 
+    const p = game.player;
     const lines = [
       `STATE: ${game.state}`,
       `FPS: ${game.fps.toFixed(0)}`,
       `LOGICAL: ${CONFIG.WIDTH}x${CONFIG.HEIGHT}`,
       `BUFFER: ${dom.canvas.width}x${dom.canvas.height} (DPR ${viewport.dpr.toFixed(2)})`,
-      `CAM: ${game.camera.x.toFixed(1)}, ${game.camera.y.toFixed(1)}`,
-      `PLATFORMS: ${game.entities.platforms.length}`,
+      `PLAYER: ${p ? `${Math.round(p.x)},${Math.round(p.y)} [${p.animState}]` : "-"}`,
+      `VEL: ${p ? `${Math.round(p.vx)}, ${Math.round(p.vy)} ${p.onGround ? "GND" : "AIR"}` : "-"}`,
       `TIME: ${game.elapsed.toFixed(2)}s`,
     ];
 
@@ -1499,6 +2073,8 @@
     renderWaterPool(ctx);
     renderFogLayer(ctx, "front");
     renderPlatformsAndGround(ctx);
+    renderDustParticles(ctx);
+    renderPlayer(ctx);
     renderAshAndEmbers(ctx);
     renderForegroundFraming(ctx);
     renderAtmospherePost(ctx);
