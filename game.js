@@ -668,6 +668,7 @@
 
   const game = {
     state: GAME_STATE.MENU,
+    level: 1,
     score: 0,
     health: CONFIG.MAX_HEALTH,
     maxHealth: CONFIG.MAX_HEALTH,
@@ -901,7 +902,20 @@
     }));
 
     // Structured playable ground surfaces & platforms (ready for collision physics)
-    const platforms = [
+    const platforms = game.level === 2
+      ? [
+          { id: "l2_left_bank", kind: "ground_bank", label: "Obsidian Bank", x: -20, y: 516, width: 210, height: 220, solid: true, oneWay: false, glow: 0.25 },
+          { id: "l2_slab_1", kind: "basalt_slab", label: "Cinder Slab I", x: 240, y: 472, width: 120, height: 26, solid: true, oneWay: false, glow: 0.5 },
+          { id: "l2_catwalk_1", kind: "catwalk", label: "Abyssal Catwalk I", x: 420, y: 392, width: 170, height: 16, solid: false, oneWay: true, glow: 0.2 },
+          { id: "l2_slab_2", kind: "basalt_slab", label: "Sump Slab", x: 660, y: 520, width: 130, height: 28, solid: true, oneWay: false, glow: 0.65 },
+          { id: "l2_altar_mid", kind: "altar", label: "Sump Altar", x: 860, y: 430, width: 160, height: 30, solid: false, oneWay: true, glow: 0.85 },
+          { id: "l2_ledge_high", kind: "sinter_ledge", label: "Fracture Ledge", x: 1100, y: 340, width: 170, height: 24, solid: false, oneWay: true, glow: 0.4 },
+          { id: "l2_slab_3", kind: "basalt_slab", label: "Fracture Slab", x: 1360, y: 490, width: 130, height: 28, solid: true, oneWay: false, glow: 0.6 },
+          { id: "l2_catwalk_2", kind: "catwalk", label: "Abyssal Catwalk II", x: 1580, y: 390, width: 190, height: 16, solid: false, oneWay: true, glow: 0.3 },
+          { id: "l2_slab_4", kind: "basalt_slab", label: "Crown Approach", x: 1850, y: 460, width: 130, height: 28, solid: true, oneWay: false, glow: 0.7 },
+          { id: "l2_crown_altar", kind: "altar", label: "Abyssal Crown", x: 2140, y: 310, width: 240, height: 32, solid: false, oneWay: true, glow: 0.95 },
+        ]
+      : [
       // Ground banks anchoring the basin left & right (fully solid)
       {
         id: "ground_left_bank",
@@ -1378,8 +1392,11 @@
     syncHud();
 
     if (nextState === GAME_STATE.GAME_OVER) {
-      dom.gameOverEyebrow.textContent = game.won ? "Level 1 Complete" : "Run Failed";
-      dom.gameOverTitle.textContent = game.won ? "Basin Attuned" : "Claimed by the Basin";
+      dom.gameOverEyebrow.textContent = game.won ? `Level ${game.level} Complete` : "Run Failed";
+      dom.gameOverTitle.textContent = game.won
+        ? (game.level === 1 ? "Basin Attuned" : "Abyssal Sump Mastered")
+        : "Claimed by the Basin";
+      dom.playAgainBtn.textContent = game.won && game.level === 1 ? "Level 2" : "Restart";
       dom.finalScore.textContent = String(game.score);
       dom.finalProgress.textContent = `${game.progress}/${game.totalBells}`;
       dom.finalTime.textContent = formatTime(game.elapsed);
@@ -1392,7 +1409,8 @@
     }
   }
 
-  function startGame() {
+  function startGame(level = game.level || 1) {
+    game.level = level;
     audio.unlock();
     resetGameState();
     game.transitionAlpha = 1;
@@ -2372,12 +2390,12 @@
   }
 
   function renderSkyAndMoon(c) {
-    // Deep sulfurous night sky gradient
+    // Deep sulfurous night sky gradient (darker obsidian tone in Level 2)
     const sky = c.createLinearGradient(0, 0, 0, CONFIG.HORIZON_Y + 60);
-    sky.addColorStop(0, PALETTE.skyTop);
-    sky.addColorStop(0.45, PALETTE.skyUpper);
-    sky.addColorStop(0.78, PALETTE.skyMid);
-    sky.addColorStop(1, PALETTE.skyHorizon);
+    sky.addColorStop(0, game.level === 2 ? "#020304" : PALETTE.skyTop);
+    sky.addColorStop(0.45, game.level === 2 ? "#050809" : PALETTE.skyUpper);
+    sky.addColorStop(0.78, game.level === 2 ? "#0a1012" : PALETTE.skyMid);
+    sky.addColorStop(1, game.level === 2 ? "#121815" : PALETTE.skyHorizon);
     c.fillStyle = sky;
     c.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
@@ -3967,7 +3985,13 @@
     dom.resumeBtn.addEventListener("click", () => setState(GAME_STATE.PLAYING));
     dom.restartBtn.addEventListener("click", startGame);
     dom.pauseHelpBtn.addEventListener("click", () => setInstructionsOpen(true));
-    dom.playAgainBtn.addEventListener("click", startGame);
+    dom.playAgainBtn.addEventListener("click", () => {
+      if (game.won && game.level === 1) {
+        startGame(2);
+      } else {
+        startGame(game.level);
+      }
+    });
     dom.menuBtn.addEventListener("click", () => {
       resetGameState();
       setState(GAME_STATE.MENU);
