@@ -1246,7 +1246,7 @@
     syncHud();
 
     if (nextState === GAME_STATE.GAME_OVER) {
-      dom.gameOverEyebrow.textContent = game.won ? "Victory" : "Run Failed";
+      dom.gameOverEyebrow.textContent = game.won ? "Level 1 Complete" : "Run Failed";
       dom.gameOverTitle.textContent = game.won ? "Basin Attuned" : "Claimed by the Basin";
       dom.finalScore.textContent = String(game.score);
       dom.finalProgress.textContent = `${game.progress}/${game.totalBells}`;
@@ -2737,6 +2737,23 @@
       c.lineTo(bell.x + 22, topY);
       c.stroke();
 
+      // Guided target ring on the next expected bell in the active chord
+      const activeChord = CONFIG.CHORD_SEQUENCES[game.chord.index];
+      const isNextTarget =
+        game.state === GAME_STATE.PLAYING &&
+        activeChord &&
+        activeChord.notes[game.chord.step] === bell.index;
+      if (isNextTarget && !bell.inRange && !bell.hovered) {
+        const guideR = bell.radius + 7 + Math.sin(game.simTime * 5) * 2.5;
+        c.strokeStyle = "rgba(109, 211, 216, 0.52)";
+        c.lineWidth = 1.4;
+        c.setLineDash([3, 4]);
+        c.beginPath();
+        c.arc(bell.x, bell.y, guideR, 0, Math.PI * 2);
+        c.stroke();
+        c.setLineDash([]);
+      }
+
       // Proximity / hover interaction reticle ring
       if (bell.inRange || bell.hovered) {
         const pulseR = bell.radius + 9 + Math.sin(game.simTime * 6) * 3;
@@ -3505,10 +3522,10 @@
       topY + 11
     );
 
-    // Note sequence pips
-    const startX = cx - ((activeChord.notes.length - 1) * 44) * 0.5;
+    // Note sequence pips with key numbers
+    const startX = cx - ((activeChord.notes.length - 1) * 62) * 0.5;
     activeChord.notes.forEach((bellIdx, i) => {
-      const nx = startX + i * 44;
+      const nx = startX + i * 62;
       const ny = topY + 26;
       const done = i < game.chord.step;
       const current = i === game.chord.step;
@@ -3517,13 +3534,26 @@
         ? "#e3c96e"
         : current
           ? "#6dd3d8"
-          : "rgba(154, 178, 162, 0.4)";
-      c.fillText(CONFIG.BELL_LABELS[bellIdx], nx, ny);
+          : "rgba(154, 178, 162, 0.45)";
+      c.fillText(`[${bellIdx + 1}] ${CONFIG.BELL_LABELS[bellIdx]}`, nx, ny);
       if (i < activeChord.notes.length - 1) {
         c.fillStyle = "rgba(154, 178, 162, 0.35)";
-        c.fillText("→", nx + 22, ny);
+        c.fillText("→", nx + 31, ny);
       }
     });
+
+    // Contextual gameplay hint beneath the chord pill
+    if (game.chord.feedbackTimer <= 0) {
+      const hintText =
+        game.chord.completed === 0
+          ? "Hint: Strike [1] → [2] → [4] to unlock the West Gate"
+          : game.chord.completed === 1
+            ? "Hint: Strike [1] → [4] → [5] to unlock the East Sanctum"
+            : "Hint: Strike [2] → [3] → [5] to complete Level 1";
+      c.font = '10px ui-monospace, "Cascadia Code", Consolas, monospace';
+      c.fillStyle = "rgba(158, 185, 168, 0.78)";
+      c.fillText(hintText, cx, topY + pillH + 14);
+    }
 
     // Successful chord or rejection feedback banner
     if (game.chord.feedbackTimer > 0) {
