@@ -37,6 +37,7 @@
       { name: "Basin Fifths", notes: [0, 3, 4] },
       { name: "Carillon Crown", notes: [1, 2, 4] },
       { name: "Abyssal Octave", notes: [0, 2, 4] },
+      { name: "Grand Carillon", notes: [0, 1, 2, 3, 4] },
     ],
     CHORD_STEP_TIMEOUT: 7.5,
     ROOMS: [
@@ -650,6 +651,7 @@
     damageFlash: 0,
     shakeTime: 0,
     transitionAlpha: 1,
+    victoryTimer: 0,
     currentRoom: null,
     chord: {
       index: 0,
@@ -1158,6 +1160,17 @@
         unlocked: false,
         openProgress: 0,
       },
+      {
+        id: "gate_final_crown",
+        x: 2180,
+        y: 160,
+        width: 28,
+        height: 210,
+        chordIndex: 3,
+        chordName: CONFIG.CHORD_SEQUENCES[3].name,
+        unlocked: false,
+        openProgress: 0,
+      },
     ];
 
     // Hanging sagging chains tied to catwalks and frame top
@@ -1272,6 +1285,7 @@
     game.lastHudSecond = -1;
     game.damageFlash = 0;
     game.shakeTime = 0;
+    game.victoryTimer = 0;
     game.chord = {
       index: 0,
       step: 0,
@@ -1967,7 +1981,21 @@
 
           if (game.chord.completed >= CONFIG.CHORD_SEQUENCES.length) {
             game.won = true;
-            setState(GAME_STATE.GAME_OVER);
+            game.victoryTimer = 2.2;
+            game.shakeTime = 0.4;
+            audio.playChord([0, 1, 2, 3, 4]);
+            for (const b of game.entities.bells) {
+              b.ringTimer = 1.6;
+              game.entities.bellWaves.push({
+                x: b.x,
+                y: b.y,
+                radius: 16,
+                maxRadius: 150,
+                age: 0,
+                lifetime: 1.1,
+                attuned: true,
+              });
+            }
             return;
           }
         }
@@ -2092,6 +2120,14 @@
     }
     if (game.transitionAlpha > 0) {
       game.transitionAlpha = Math.max(0, game.transitionAlpha - dt * 1.45);
+    }
+    if (game.victoryTimer > 0) {
+      game.victoryTimer -= dt;
+      if (game.victoryTimer <= 0) {
+        game.victoryTimer = 0;
+        setState(GAME_STATE.GAME_OVER);
+        return;
+      }
     }
     if (game.chord.feedbackTimer > 0) {
       game.chord.feedbackTimer = Math.max(0, game.chord.feedbackTimer - dt);
