@@ -825,6 +825,7 @@
       cycleTimer: i * 1.3,
       pressurePhase: "idle", // "idle" | "warning" | "erupting"
       pressureRatio: 0,
+      gentle: i === 0, // Keep starter-zone vent gentle/inactive
       tilt: (i - 2) * 0.018, // Slight unsettling inward lean
       hasBell: true,
       attuned: false,
@@ -1638,10 +1639,10 @@
       });
     }
 
-    // Eruption route-blocking & damage consequences
+    // Eruption route-blocking & damage consequences (skip gentle starter vent)
     if (canControl && p.eruptionHitCooldown <= 0) {
       for (const vent of game.entities.geysers) {
-        if (vent.pressurePhase !== "erupting") continue;
+        if (vent.gentle || vent.pressurePhase !== "erupting") continue;
         const topY = vent.baseY - vent.height;
         const jetX = vent.x - 16;
         const jetY = topY - 140;
@@ -2093,7 +2094,9 @@
       const ratio = vent.cycleTimer / vent.cycleDuration;
       vent.pressureRatio = ratio;
       const prevPhase = vent.pressurePhase;
-      if (ratio >= 0.82) {
+      if (vent.gentle) {
+        vent.pressurePhase = "idle";
+      } else if (ratio >= 0.82) {
         vent.pressurePhase = "erupting";
         if (prevPhase !== "erupting" && game.state === GAME_STATE.PLAYING) {
           game.shakeTime = Math.max(game.shakeTime, 0.14);
@@ -2615,6 +2618,20 @@
         gate.openProgress = Math.min(1, gate.openProgress + dt * 1.15);
       }
     }
+  }
+
+  function renderStarterGuide(c) {
+    if (game.state !== GAME_STATE.PLAYING || game.chord.completed > 0) return;
+    const p = game.player;
+    if (!p || p.x > 380) return;
+
+    const fade = Math.max(0, Math.min(1, (380 - p.x) / 120));
+    c.save();
+    c.font = 'bold 10px ui-monospace, "Cascadia Code", Consolas, monospace';
+    c.textAlign = "left";
+    c.fillStyle = `rgba(228, 233, 225, ${(0.75 * fade).toFixed(3)})`;
+    c.fillText("1. MOVE [A/D]  2. JUMP [W/SPACE]  3. RING BELLS [E] OR [1-5]", 24, 488);
+    c.restore();
   }
 
   function renderCarillonStations(c) {
@@ -3616,6 +3633,7 @@
     renderWaterPool(ctx);
     renderFogLayer(ctx, "front");
     renderPlatformsAndGround(ctx);
+    renderStarterGuide(ctx);
     renderCarillonStations(ctx);
     renderGates(ctx);
     renderDustParticles(ctx);
