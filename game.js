@@ -607,6 +607,7 @@
       dropThroughTimer: 0,
       dropThroughPlatformId: null,
       respawnFlash: 0,
+      eruptionHitCooldown: 0,
 
       // Animation state
       animState: "idle", // idle | run | jump | fall | land
@@ -1361,6 +1362,9 @@
     if (p.respawnFlash > 0) {
       p.respawnFlash = Math.max(0, p.respawnFlash - dt);
     }
+    if (p.eruptionHitCooldown > 0) {
+      p.eruptionHitCooldown = Math.max(0, p.eruptionHitCooldown - dt);
+    }
     if (p.landTimer > 0) {
       p.landTimer = Math.max(0, p.landTimer - dt);
     }
@@ -1494,6 +1498,38 @@
         minVy: -90,
         maxVy: -20,
       });
+    }
+
+    // Eruption route-blocking & damage consequences
+    if (canControl && p.eruptionHitCooldown <= 0) {
+      for (const vent of game.entities.geysers) {
+        if (vent.pressurePhase !== "erupting") continue;
+        const topY = vent.baseY - vent.height;
+        const jetX = vent.x - 16;
+        const jetY = topY - 140;
+        const jetW = 32;
+        const jetH = 140;
+        if (rectsOverlap(p.x, p.y, p.width, p.height, jetX, jetY, jetW, jetH)) {
+          const pushDir = p.x + p.width * 0.5 < vent.x ? -1 : 1;
+          p.vx = pushDir * 320;
+          p.vy = -260;
+          p.onGround = false;
+          p.eruptionHitCooldown = 1.1;
+          p.respawnFlash = 0.7;
+          game.health = Math.max(0, game.health - 1);
+          game.damageFlash = 0.72;
+          game.shakeTime = 0.28;
+          audio.playHazard();
+          syncHud();
+
+          if (game.health <= 0) {
+            game.won = false;
+            setState(GAME_STATE.GAME_OVER);
+            return;
+          }
+          break;
+        }
+      }
     }
 
     // Boiling pool hazard: lose 1 vitality, flash screen, respawn or end run
@@ -2273,8 +2309,9 @@
         c.fill();
       }
 
-      // Environmental warning indicator before eruption
+      // Environmental warning indicator with live eruption countdown
       if (vent.pressurePhase === "warning") {
+        const countdown = Math.max(0, vent.cycleDuration * 0.82 - vent.cycleTimer);
         const blink = 0.55 + 0.45 * Math.sin(game.simTime * 16);
         c.save();
         c.strokeStyle = `rgba(235, 118, 72, ${blink.toFixed(3)})`;
@@ -2286,7 +2323,7 @@
         c.font = 'bold 10px ui-monospace, "Cascadia Code", Consolas, monospace';
         c.textAlign = "center";
         c.fillStyle = `rgba(248, 152, 96, ${blink.toFixed(3)})`;
-        c.fillText("▲ PRESSURE", vent.x, topY - 32);
+        c.fillText(`▲ ${countdown.toFixed(1)}s`, vent.x, topY - 32);
         c.restore();
       }
 
