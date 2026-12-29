@@ -341,6 +341,14 @@
         interactWithNearestBell();
         return;
       }
+      if (code >= "Digit1" && code <= "Digit5") {
+        const bellIndex = Number(code.slice(5)) - 1;
+        const bell = game.entities.bells[bellIndex];
+        if (bell) {
+          ringBell(bell, 1);
+        }
+        return;
+      }
       if (code === "Space" || code === "ArrowUp" || code === "KeyW") {
         input.jumpBufferTimer = PLAYER_CONFIG.JUMP_BUFFER_TIME;
       }
@@ -381,6 +389,16 @@
     input.pointer.down = true;
     input.pointer.inside = true;
     audio.unlock();
+
+    if (game.state === GAME_STATE.PLAYING) {
+      for (const bell of game.entities.bells) {
+        const dist = Math.hypot(pos.x - bell.x, pos.y - bell.y);
+        if (dist <= bell.radius + 18) {
+          ringBell(bell, pos.x <= bell.x ? 1 : -1);
+          break;
+        }
+      }
+    }
   }
 
   function handlePointerUp() {
@@ -495,6 +513,7 @@
       geysers: [],
       bells: [],
       bellWaves: [],
+      bellPopups: [],
       platforms: [],
       chains: [],
       steamParticles: [],
@@ -655,6 +674,7 @@
       label: CONFIG.BELL_LABELS[i],
       attuned: false,
       inRange: false,
+      hovered: false,
       swingAngle: 0,
       swingVel: 0,
       ringTimer: 0,
@@ -884,6 +904,7 @@
       geysers,
       bells,
       bellWaves: [],
+      bellPopups: [],
       platforms,
       chains,
       steamParticles,
@@ -1427,6 +1448,14 @@
       attuned: bell.attuned,
     });
 
+    game.entities.bellPopups.push({
+      x: bell.x,
+      y: bell.y - 36,
+      text: `♪ ${bell.label}`,
+      age: 0,
+      lifetime: 0.95,
+    });
+
     spawnDustBurst(bell.x, bell.y, 10, {
       spreadX: 110,
       minVy: -150,
@@ -1489,6 +1518,25 @@
 
       const dist = Math.hypot(bell.x - px, bell.y - py);
       bell.inRange = game.state === GAME_STATE.PLAYING && dist <= CONFIG.BELL_INTERACT_RADIUS;
+
+      const mouseDist = input.pointer.inside
+        ? Math.hypot(bell.x - input.pointer.x, bell.y - input.pointer.y)
+        : Infinity;
+      bell.hovered = game.state === GAME_STATE.PLAYING && mouseDist <= bell.radius + 18;
+    }
+
+    const anyHovered = game.entities.bells.some((b) => b.hovered);
+    dom.canvas.style.cursor = anyHovered ? "pointer" : "default";
+
+    const popups = game.entities.bellPopups;
+    for (let i = popups.length - 1; i >= 0; i--) {
+      const pop = popups[i];
+      pop.age += dt;
+      if (pop.age >= pop.lifetime) {
+        popups.splice(i, 1);
+      } else {
+        pop.y -= 28 * dt;
+      }
     }
 
     const waves = game.entities.bellWaves;
@@ -2056,10 +2104,10 @@
       c.lineTo(bell.x + 22, topY);
       c.stroke();
 
-      // Proximity / interaction reticle ring
-      if (bell.inRange) {
+      // Proximity / hover interaction reticle ring
+      if (bell.inRange || bell.hovered) {
         const pulseR = bell.radius + 9 + Math.sin(game.simTime * 6) * 3;
-        c.strokeStyle = "rgba(109, 211, 216, 0.85)";
+        c.strokeStyle = bell.hovered ? "rgba(242, 212, 124, 0.92)" : "rgba(109, 211, 216, 0.85)";
         c.lineWidth = 1.6;
         c.setLineDash([4, 3]);
         c.beginPath();
@@ -2068,13 +2116,18 @@
         c.setLineDash([]);
       }
 
-      // Swinging tuned bell body
+      // Swinging tuned bell body (with post-strike flash glow)
       c.save();
       c.translate(bell.x, bell.y - 24);
       c.rotate(bell.swingAngle);
       c.translate(0, 24);
 
-      c.fillStyle = bell.attuned ? "#9e7c3b" : "#2b281c";
+      const strikeGlow = Math.min(1, bell.ringTimer / 0.5);
+      c.fillStyle = strikeGlow > 0.1
+        ? `rgba(242, 212, 124, ${(0.45 + strikeGlow * 0.5).toFixed(3)})`
+        : bell.attuned
+          ? "#9e7c3b"
+          : "#2b281c";
       c.beginPath();
       c.moveTo(-10, -14);
       c.lineTo(10, -14);
@@ -2083,7 +2136,7 @@
       c.closePath();
       c.fill();
 
-      c.strokeStyle = bell.attuned ? PALETTE.brassHighlight : PALETTE.brassMid;
+      c.strokeStyle = bell.attuned || strikeGlow > 0.1 ? PALETTE.brassHighlight : PALETTE.brassMid;
       c.lineWidth = 2;
       c.stroke();
 
@@ -2095,9 +2148,10 @@
 
       c.restore();
 
-      // Interaction indicator prompt above nearby bells
-      if (bell.inRange) {
-        const label = bell.attuned ? `[E] Ring ${bell.label}` : `[E] Attune ${bell.label}`;
+      // Interaction indicator prompt above nearby or hovered bells
+      if (bell.inRange || bell.hovered) {
+        const verb = bell.hovered ? "Click" : "E";
+        const label = bell.attuned ? `[${verb}] Ring ${bell.label}` : `[${verb}] Attune ${bell.label}`;
         c.save();
         c.font = 'bold 11px ui-monospace, "Cascadia Code", Consolas, monospace';
         const textW = c.measureText(label).width;
@@ -2120,6 +2174,19 @@
         c.fillText(label, bell.x, by + boxH * 0.5 + 0.5);
         c.restore();
       }
+    }
+
+    // Floating musical note popups after striking
+    for (const pop of game.entities.bellPopups) {
+      const t = pop.age / pop.lifetime;
+      const alpha = 1 - t;
+      c.save();
+      c.font = 'bold 14px ui-monospace, "Cascadia Code", Consolas, monospace';
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillStyle = `rgba(248, 224, 134, ${alpha.toFixed(3)})`;
+      c.fillText(pop.text, pop.x, pop.y);
+      c.restore();
     }
   }
 
