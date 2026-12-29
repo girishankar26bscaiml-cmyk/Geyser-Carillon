@@ -13,8 +13,9 @@
   // ---------------------------------------------------------------------------
 
   const CONFIG = Object.freeze({
-    // Logical coordinate space (all simulation & drawing use 1280 x 720)
+    // Logical viewport (1280 x 720) inside a larger 2560px scrolling basin
     WIDTH: 1280,
+    WORLD_WIDTH: 2560,
     HEIGHT: 720,
     MAX_DPR: 2,
     MAX_DT: 0.05,
@@ -43,7 +44,7 @@
         stateLabel: "NORMAL FRICTION",
         mode: "normal",
         xMin: 0,
-        xMax: 420,
+        xMax: 640,
         accent: "#9eb9a8",
         tint: "rgba(0, 0, 0, 0)",
       },
@@ -52,8 +53,8 @@
         label: "Sulfur Mire",
         stateLabel: "HIGH FRICTION",
         mode: "high_friction",
-        xMin: 420,
-        xMax: 860,
+        xMin: 640,
+        xMax: 1280,
         accent: "#d9924c",
         tint: "rgba(138, 78, 32, 0.08)",
       },
@@ -62,10 +63,20 @@
         label: "Sinter Glaze",
         stateLabel: "ZERO FRICTION",
         mode: "zero_friction",
-        xMin: 860,
-        xMax: 1280,
+        xMin: 1280,
+        xMax: 1920,
         accent: "#6dd3d8",
         tint: "rgba(76, 178, 192, 0.08)",
+      },
+      {
+        id: "room_deep_caldera",
+        label: "Deep Caldera",
+        stateLabel: "EXTREME · ZERO FRICTION",
+        mode: "zero_friction",
+        xMin: 1920,
+        xMax: 2560,
+        accent: "#e06d5a",
+        tint: "rgba(168, 52, 42, 0.09)",
       },
     ],
   });
@@ -655,6 +666,7 @@
       y: 0,
       targetX: 0,
       targetY: 0,
+      worldX: 0,
     },
     atmosphere: {
       lightningFlash: 0,
@@ -821,7 +833,7 @@
       phase: i * 1.28,
       pulse: 0,
       steamSurge: 0,
-      cycleDuration: 6.5,
+      cycleDuration: i >= 3 ? 4.6 : 6.5, // Faster, more dangerous outer vents
       cycleTimer: i * 1.3,
       pressurePhase: "idle", // "idle" | "warning" | "erupting"
       pressureRatio: 0,
@@ -1016,6 +1028,67 @@
         oneWay: true,
         glow: 0.9,
       },
+      // Extended eastern basin platforms (x: 1280..2560)
+      {
+        id: "glaze_slab_1",
+        kind: "basalt_slab",
+        label: "Glaze Slab I",
+        x: 1330,
+        y: 520,
+        width: 140,
+        height: 28,
+        solid: true,
+        oneWay: false,
+        glow: 0.5,
+      },
+      {
+        id: "glaze_catwalk",
+        kind: "catwalk",
+        label: "Glaze Catwalk",
+        x: 1520,
+        y: 430,
+        width: 210,
+        height: 16,
+        solid: false,
+        oneWay: true,
+        glow: 0.25,
+      },
+      {
+        id: "glaze_slab_2",
+        kind: "basalt_slab",
+        label: "Glaze Slab II",
+        x: 1780,
+        y: 510,
+        width: 130,
+        height: 28,
+        solid: true,
+        oneWay: false,
+        glow: 0.6,
+      },
+      {
+        id: "deep_caldera_ledge",
+        kind: "sinter_ledge",
+        label: "Deep Caldera Ledge",
+        x: 1960,
+        y: 420,
+        width: 180,
+        height: 24,
+        solid: false,
+        oneWay: true,
+        glow: 0.45,
+      },
+      {
+        id: "deep_caldera_altar",
+        kind: "altar",
+        label: "Deep Caldera Altar",
+        x: 2220,
+        y: 340,
+        width: 220,
+        height: 30,
+        solid: false,
+        oneWay: true,
+        glow: 0.95,
+      },
     ];
 
     // Multiple carillon stations forming interconnected puzzle routes
@@ -1043,6 +1116,15 @@
         label: "Sanctum Station",
         x: 1190,
         y: 236,
+        chordIndex: 2,
+        gateId: null,
+        solved: false,
+      },
+      {
+        id: "station_deep",
+        label: "Deep Caldera Station",
+        x: 2330,
+        y: 340,
         chordIndex: 2,
         gateId: null,
         solved: false,
@@ -1307,13 +1389,13 @@
   function resolveHorizontalCollisions(p, prevX) {
     p.touchingWall = 0;
 
-    // World horizontal boundaries
+    // World horizontal boundaries across the 2560px basin
     if (p.x < 8) {
       p.x = 8;
       p.vx = Math.max(0, p.vx);
       p.touchingWall = -1;
-    } else if (p.x + p.width > CONFIG.WIDTH - 8) {
-      p.x = CONFIG.WIDTH - 8 - p.width;
+    } else if (p.x + p.width > CONFIG.WORLD_WIDTH - 8) {
+      p.x = CONFIG.WORLD_WIDTH - 8 - p.width;
       p.vx = Math.min(0, p.vx);
       p.touchingWall = 1;
     }
@@ -2027,6 +2109,12 @@
     const lerp = Math.min(1, dt * 3.8);
     game.camera.x += (game.camera.targetX - game.camera.x) * lerp;
     game.camera.y += (game.camera.targetY - game.camera.y) * lerp;
+
+    // Smooth horizontal world camera scroll across the 2560px basin
+    const targetWorldX = game.player
+      ? Math.max(0, Math.min(CONFIG.WORLD_WIDTH - CONFIG.WIDTH, game.player.x + game.player.width * 0.5 - CONFIG.WIDTH * 0.5))
+      : 0;
+    game.camera.worldX += (targetWorldX - game.camera.worldX) * Math.min(1, dt * 5.5);
 
     // Occasional distant volcanic heat-lightning flash behind the caldera
     game.atmosphere.lightningCooldown -= dt;
@@ -3656,6 +3744,9 @@
 
     renderSkyAndMoon(ctx);
     renderBackgroundLayers(ctx);
+
+    ctx.save();
+    ctx.translate(-game.camera.worldX, 0);
     renderSteamPlumes(ctx);
     renderGeyserCarillons(ctx);
     renderHangingChains(ctx);
@@ -3669,6 +3760,8 @@
     renderDustParticles(ctx);
     renderPlayer(ctx);
     renderAshAndEmbers(ctx);
+    ctx.restore();
+
     renderForegroundFraming(ctx);
     renderAtmospherePost(ctx);
     renderRoomZonesAndIndicator(ctx);
