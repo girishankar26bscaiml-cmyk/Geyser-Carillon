@@ -27,9 +27,15 @@
     PARALLAX_RANGE_Y: 8,
     MAX_HEALTH: 3,
     BELL_SCORE: 100,
+    CHORD_BONUS: 250,
     BELL_INTERACT_RADIUS: 78,
     BELL_NOTES: [220.0, 261.63, 293.66, 329.63, 392.0], // Haunting A-minor pentatonic
     BELL_LABELS: ["A3", "C4", "D4", "E4", "G4"],
+    CHORD_SEQUENCES: [
+      { name: "Sulfur Triad", notes: [0, 1, 3] },
+      { name: "Basin Fifths", notes: [0, 3, 4] },
+      { name: "Carillon Crown", notes: [1, 2, 4] },
+    ],
   });
 
   const PLAYER_CONFIG = Object.freeze({
@@ -461,6 +467,16 @@
     playHazard() {
       this.playBell(88, 0.55, 0.18);
     },
+    playChord(indices) {
+      indices.forEach((idx, i) => {
+        const freq = CONFIG.BELL_NOTES[idx] || 220;
+        setTimeout(() => this.playBell(freq * 1.5, 1.4, 0.1), i * 70);
+      });
+    },
+    playDiscord() {
+      this.playBell(103.83, 0.45, 0.16);
+      this.playBell(110.0, 0.45, 0.16);
+    },
   };
 
   function toggleMute() {
@@ -487,6 +503,14 @@
     instructionsReturnState: null,
     damageFlash: 0,
     shakeTime: 0,
+    chord: {
+      index: 0,
+      step: 0,
+      completed: 0,
+      feedbackText: "",
+      feedbackType: "none", // "success" | "error" | "none"
+      feedbackTimer: 0,
+    },
     debug: false,
     fps: 0,
     frameCount: 0,
@@ -934,6 +958,14 @@
     game.lastHudSecond = -1;
     game.damageFlash = 0;
     game.shakeTime = 0;
+    game.chord = {
+      index: 0,
+      step: 0,
+      completed: 0,
+      feedbackText: "",
+      feedbackType: "none",
+      feedbackTimer: 0,
+    };
     game.entities = createWorldEntities();
     game.player = createPlayer();
     updateGroundDetection(game.player, null);
@@ -1477,6 +1509,34 @@
       if (game.progress >= game.totalBells) {
         game.won = true;
         setState(GAME_STATE.GAME_OVER);
+        return;
+      }
+    }
+
+    // Chord sequence detection & rejection
+    const activeChord = CONFIG.CHORD_SEQUENCES[game.chord.index];
+    if (activeChord) {
+      const expectedBellIndex = activeChord.notes[game.chord.step];
+      if (bell.index === expectedBellIndex) {
+        game.chord.step += 1;
+        if (game.chord.step >= activeChord.notes.length) {
+          game.chord.completed += 1;
+          game.chord.step = 0;
+          game.chord.index = (game.chord.index + 1) % CONFIG.CHORD_SEQUENCES.length;
+          game.chord.feedbackText = `${activeChord.name.toUpperCase()}! +${CONFIG.CHORD_BONUS}`;
+          game.chord.feedbackType = "success";
+          game.chord.feedbackTimer = 1.9;
+          game.score += CONFIG.CHORD_BONUS;
+          audio.playChord(activeChord.notes);
+          syncHud();
+        }
+      } else {
+        game.chord.step = 0;
+        game.chord.feedbackText = "DISCORD — SEQUENCE RESET";
+        game.chord.feedbackType = "error";
+        game.chord.feedbackTimer = 1.35;
+        game.shakeTime = Math.max(game.shakeTime, 0.16);
+        audio.playDiscord();
       }
     }
   }
@@ -1588,6 +1648,9 @@
     }
     if (game.shakeTime > 0) {
       game.shakeTime = Math.max(0, game.shakeTime - dt);
+    }
+    if (game.chord.feedbackTimer > 0) {
+      game.chord.feedbackTimer = Math.max(0, game.chord.feedbackTimer - dt);
     }
 
     updatePlayer(dt);
@@ -2730,6 +2793,67 @@
     }
   }
 
+  function renderChordHud(c) {
+    if (game.state !== GAME_STATE.PLAYING) return;
+
+    const activeChord = CONFIG.CHORD_SEQUENCES[game.chord.index];
+    if (!activeChord) return;
+
+    const cx = CONFIG.WIDTH * 0.5;
+    const topY = 58;
+
+    c.save();
+    c.font = 'bold 11px ui-monospace, "Cascadia Code", Consolas, monospace';
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+
+    // Compact chord sequence pill
+    const pillW = 290;
+    const pillH = 38;
+    c.fillStyle = "rgba(8, 13, 14, 0.78)";
+    c.strokeStyle = "rgba(201, 161, 90, 0.35)";
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.roundRect(cx - pillW * 0.5, topY, pillW, pillH, 8);
+    c.fill();
+    c.stroke();
+
+    c.fillStyle = "#8b9a90";
+    c.fillText(`CHORD: ${activeChord.name.toUpperCase()}`, cx, topY + 11);
+
+    // Note sequence pips
+    const startX = cx - ((activeChord.notes.length - 1) * 44) * 0.5;
+    activeChord.notes.forEach((bellIdx, i) => {
+      const nx = startX + i * 44;
+      const ny = topY + 26;
+      const done = i < game.chord.step;
+      const current = i === game.chord.step;
+
+      c.fillStyle = done
+        ? "#e3c96e"
+        : current
+          ? "#6dd3d8"
+          : "rgba(154, 178, 162, 0.4)";
+      c.fillText(CONFIG.BELL_LABELS[bellIdx], nx, ny);
+      if (i < activeChord.notes.length - 1) {
+        c.fillStyle = "rgba(154, 178, 162, 0.35)";
+        c.fillText("→", nx + 22, ny);
+      }
+    });
+
+    // Successful chord or rejection feedback banner
+    if (game.chord.feedbackTimer > 0) {
+      const alpha = Math.min(1, game.chord.feedbackTimer * 1.4);
+      const isSuccess = game.chord.feedbackType === "success";
+      c.font = 'bold 15px ui-monospace, "Cascadia Code", Consolas, monospace';
+      c.fillStyle = isSuccess
+        ? `rgba(248, 224, 134, ${alpha.toFixed(3)})`
+        : `rgba(229, 115, 98, ${alpha.toFixed(3)})`;
+      c.fillText(game.chord.feedbackText, cx, topY + pillH + 18);
+    }
+    c.restore();
+  }
+
   function renderDebugOverlay(c) {
     if (!game.debug) return;
 
@@ -2830,6 +2954,7 @@
     renderAshAndEmbers(ctx);
     renderForegroundFraming(ctx);
     renderAtmospherePost(ctx);
+    renderChordHud(ctx);
     renderDebugOverlay(ctx);
     ctx.restore();
   }
