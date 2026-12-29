@@ -2086,6 +2086,31 @@
 
     if (bestBell) {
       ringBell(bestBell, px <= bestBell.x ? 1 : -1);
+      return;
+    }
+
+    // Independent carillon station interaction: focus that station's chord combination
+    for (const st of game.entities.stations) {
+      if (st.solved) continue;
+      const d = Math.hypot(st.x - px, (st.y - 20) - py);
+      if (d <= 68) {
+        game.chord.index = st.chordIndex;
+        game.chord.step = 0;
+        game.chord.stepTimer = 0;
+        const chordName = CONFIG.CHORD_SEQUENCES[st.chordIndex]?.name || "CHORD";
+        game.chord.feedbackText = `${st.label.toUpperCase()} · ${chordName.toUpperCase()}`;
+        game.chord.feedbackType = "success";
+        game.chord.feedbackTimer = 1.6;
+        audio.playBell(CONFIG.BELL_NOTES[st.chordIndex % CONFIG.BELL_NOTES.length], 1.2, 0.09);
+        spawnDustBurst(st.x, st.y - 34, 8, {
+          spreadX: 70,
+          minVy: -100,
+          maxVy: -30,
+          color: "109, 211, 216",
+          radius: 3.5,
+        });
+        break;
+      }
     }
   }
 
@@ -2855,8 +2880,13 @@
   }
 
   function renderCarillonStations(c) {
+    const p = game.player;
+    const px = p ? p.x + p.width * 0.5 : -9999;
+    const py = p ? p.y + p.height * 0.5 : -9999;
+
     for (const st of game.entities.stations) {
       const active = !st.solved && st.chordIndex === game.chord.index;
+      const near = game.state === GAME_STATE.PLAYING && !st.solved && Math.hypot(st.x - px, (st.y - 20) - py) <= 68;
       c.save();
       // Pedestal base
       c.fillStyle = PALETTE.ironDark;
@@ -2874,6 +2904,13 @@
       c.beginPath();
       c.arc(st.x, st.y - 36, active ? 6 + Math.sin(game.simTime * 5) * 1.5 : 5, 0, Math.PI * 2);
       c.fill();
+
+      if (near) {
+        c.font = 'bold 10px ui-monospace, "Cascadia Code", Consolas, monospace';
+        c.textAlign = "center";
+        c.fillStyle = "#6dd3d8";
+        c.fillText("[E] ACTIVATE STATION", st.x, st.y - 50);
+      }
       c.restore();
     }
   }
