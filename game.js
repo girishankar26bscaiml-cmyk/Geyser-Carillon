@@ -36,6 +36,38 @@
       { name: "Basin Fifths", notes: [0, 3, 4] },
       { name: "Carillon Crown", notes: [1, 2, 4] },
     ],
+    ROOMS: [
+      {
+        id: "room_normal",
+        label: "Basalt Entry",
+        stateLabel: "NORMAL FRICTION",
+        mode: "normal",
+        xMin: 0,
+        xMax: 420,
+        accent: "#9eb9a8",
+        tint: "rgba(0, 0, 0, 0)",
+      },
+      {
+        id: "room_high_friction",
+        label: "Sulfur Mire",
+        stateLabel: "HIGH FRICTION",
+        mode: "high_friction",
+        xMin: 420,
+        xMax: 860,
+        accent: "#d9924c",
+        tint: "rgba(138, 78, 32, 0.08)",
+      },
+      {
+        id: "room_zero_friction",
+        label: "Sinter Glaze",
+        stateLabel: "ZERO FRICTION",
+        mode: "zero_friction",
+        xMin: 860,
+        xMax: 1280,
+        accent: "#6dd3d8",
+        tint: "rgba(76, 178, 192, 0.08)",
+      },
+    ],
   });
 
   const PLAYER_CONFIG = Object.freeze({
@@ -503,6 +535,7 @@
     instructionsReturnState: null,
     damageFlash: 0,
     shakeTime: 0,
+    currentRoom: null,
     chord: {
       index: 0,
       step: 0,
@@ -1332,28 +1365,51 @@
       p.landTimer = Math.max(0, p.landTimer - dt);
     }
 
-    // Responsive horizontal movement with snap-turn boost & apex air control
+    // Determine current room friction state from player position
+    const playerCenterX = p.x + p.width * 0.5;
+    const room = CONFIG.ROOMS.find((r) => playerCenterX >= r.xMin && playerCenterX < r.xMax) || CONFIG.ROOMS[0];
+    game.currentRoom = room;
+
+    let maxMoveSpeed = PLAYER_CONFIG.MOVE_SPEED;
+    let groundAccel = PLAYER_CONFIG.GROUND_ACCEL;
+    let groundTurnAccel = PLAYER_CONFIG.GROUND_TURN_ACCEL;
+    let groundFriction = PLAYER_CONFIG.GROUND_FRICTION;
+
+    if (room.mode === "high_friction") {
+      maxMoveSpeed *= 0.68;
+      groundAccel *= 0.58;
+      groundTurnAccel *= 0.85;
+      groundFriction *= 2.6;
+    } else if (room.mode === "zero_friction") {
+      groundAccel *= 0.42;
+      groundTurnAccel *= 0.32;
+      groundFriction = 0;
+    }
+
+    // Responsive horizontal movement adapted to current room friction state
     const nearApex = !p.onGround && Math.abs(p.vy) < PLAYER_CONFIG.APEX_THRESHOLD;
     const reversing = moveAxis !== 0 && p.vx !== 0 && Math.sign(p.vx) !== moveAxis;
     let accel;
     if (p.onGround) {
-      accel = reversing ? PLAYER_CONFIG.GROUND_TURN_ACCEL : PLAYER_CONFIG.GROUND_ACCEL;
+      accel = reversing ? groundTurnAccel : groundAccel;
     } else {
       accel = reversing ? PLAYER_CONFIG.AIR_TURN_ACCEL : PLAYER_CONFIG.AIR_ACCEL;
       if (nearApex) accel *= PLAYER_CONFIG.APEX_AIR_ACCEL_MULT;
     }
-    const decel = p.onGround ? PLAYER_CONFIG.GROUND_FRICTION : PLAYER_CONFIG.AIR_DRAG;
+    const decel = p.onGround ? groundFriction : PLAYER_CONFIG.AIR_DRAG;
 
     if (moveAxis !== 0) {
       p.vx += moveAxis * accel * dt;
-      if (Math.abs(p.vx) > PLAYER_CONFIG.MOVE_SPEED) {
-        p.vx = Math.sign(p.vx) * PLAYER_CONFIG.MOVE_SPEED;
+      if (Math.abs(p.vx) > maxMoveSpeed) {
+        p.vx = Math.sign(p.vx) * maxMoveSpeed;
       }
       p.facing = moveAxis;
-    } else if (Math.abs(p.vx) <= decel * dt) {
-      p.vx = 0;
-    } else {
-      p.vx -= Math.sign(p.vx) * decel * dt;
+    } else if (decel > 0) {
+      if (Math.abs(p.vx) <= decel * dt) {
+        p.vx = 0;
+      } else {
+        p.vx -= Math.sign(p.vx) * decel * dt;
+      }
     }
 
     // Targeted one-way platform drop-through (only disables the platform beneath feet)
@@ -3009,6 +3065,57 @@
     }
   }
 
+  function renderRoomZonesAndIndicator(c) {
+    // Subtle environmental tint & boundary lines for each friction room
+    for (const room of CONFIG.ROOMS) {
+      if (room.mode !== "normal") {
+        c.fillStyle = room.tint;
+        c.fillRect(room.xMin, 0, room.xMax - room.xMin, CONFIG.HEIGHT);
+      }
+      if (room.xMin > 0) {
+        c.save();
+        c.strokeStyle = "rgba(182, 198, 174, 0.16)";
+        c.lineWidth = 1;
+        c.setLineDash([6, 8]);
+        c.beginPath();
+        c.moveTo(room.xMin, 60);
+        c.lineTo(room.xMin, CONFIG.WATER_LEVEL_Y);
+        c.stroke();
+        c.restore();
+      }
+    }
+
+    if (game.state !== GAME_STATE.PLAYING || !game.currentRoom) return;
+
+    const room = game.currentRoom;
+    c.save();
+    c.font = 'bold 11px ui-monospace, "Cascadia Code", Consolas, monospace';
+    const text = `${room.stateLabel} · ${room.label.toUpperCase()}`;
+    const boxW = c.measureText(text).width + 32;
+    const boxH = 26;
+    const bx = 16;
+    const by = 58;
+
+    c.fillStyle = "rgba(8, 13, 14, 0.82)";
+    c.strokeStyle = room.accent;
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.roundRect(bx, by, boxW, boxH, 7);
+    c.fill();
+    c.stroke();
+
+    c.fillStyle = room.accent;
+    c.beginPath();
+    c.arc(bx + 12, by + boxH * 0.5, 4, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = "#e4e9e1";
+    c.textAlign = "left";
+    c.textBaseline = "middle";
+    c.fillText(text, bx + 22, by + boxH * 0.5 + 0.5);
+    c.restore();
+  }
+
   function renderChordHud(c) {
     if (game.state !== GAME_STATE.PLAYING) return;
 
@@ -3171,6 +3278,7 @@
     renderAshAndEmbers(ctx);
     renderForegroundFraming(ctx);
     renderAtmospherePost(ctx);
+    renderRoomZonesAndIndicator(ctx);
     renderChordHud(ctx);
     renderDebugOverlay(ctx);
     ctx.restore();
