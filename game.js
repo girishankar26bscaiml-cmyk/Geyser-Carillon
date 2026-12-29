@@ -36,7 +36,9 @@
       { name: "Sulfur Triad", notes: [0, 1, 3] },
       { name: "Basin Fifths", notes: [0, 3, 4] },
       { name: "Carillon Crown", notes: [1, 2, 4] },
+      { name: "Abyssal Octave", notes: [0, 2, 4] },
     ],
+    CHORD_STEP_TIMEOUT: 7.5,
     ROOMS: [
       {
         id: "room_normal",
@@ -652,6 +654,7 @@
     chord: {
       index: 0,
       step: 0,
+      stepTimer: 0,
       completed: 0,
       feedbackText: "",
       feedbackType: "none", // "success" | "error" | "none"
@@ -833,7 +836,7 @@
       phase: i * 1.28,
       pulse: 0,
       steamSurge: 0,
-      cycleDuration: i >= 3 ? 4.6 : 6.5, // Faster, more dangerous outer vents
+      cycleDuration: i >= 3 ? 3.2 : i >= 1 ? 4.8 : 6.5, // Rapid eruption cycles in outer basin
       cycleTimer: i * 1.3,
       pressurePhase: "idle", // "idle" | "warning" | "erupting"
       pressureRatio: 0,
@@ -1125,7 +1128,7 @@
         label: "Deep Caldera Station",
         x: 2330,
         y: 340,
-        chordIndex: 2,
+        chordIndex: 3,
         gateId: null,
         solved: false,
       },
@@ -1590,22 +1593,32 @@
       p.landTimer = Math.max(0, p.landTimer - dt);
     }
 
-    // Determine current room friction state from player position
+    // Determine current room friction state (Deep Caldera alternates friction every 5.5s)
     const playerCenterX = p.x + p.width * 0.5;
-    const room = CONFIG.ROOMS.find((r) => playerCenterX >= r.xMin && playerCenterX < r.xMax) || CONFIG.ROOMS[0];
-    game.currentRoom = room;
+    const baseRoom = CONFIG.ROOMS.find((r) => playerCenterX >= r.xMin && playerCenterX < r.xMax) || CONFIG.ROOMS[0];
+    let effectiveMode = baseRoom.mode;
+    let effectiveLabel = baseRoom.stateLabel;
+    let effectiveAccent = baseRoom.accent;
+
+    if (baseRoom.id === "room_deep_caldera") {
+      const shiftHigh = Math.floor(game.simTime / 5.5) % 2 === 1;
+      effectiveMode = shiftHigh ? "high_friction" : "zero_friction";
+      effectiveLabel = shiftHigh ? "SHIFTING · HIGH FRICTION" : "SHIFTING · ZERO FRICTION";
+      effectiveAccent = shiftHigh ? "#d9924c" : "#6dd3d8";
+    }
+    game.currentRoom = { ...baseRoom, mode: effectiveMode, stateLabel: effectiveLabel, accent: effectiveAccent };
 
     let maxMoveSpeed = PLAYER_CONFIG.MOVE_SPEED;
     let groundAccel = PLAYER_CONFIG.GROUND_ACCEL;
     let groundTurnAccel = PLAYER_CONFIG.GROUND_TURN_ACCEL;
     let groundFriction = PLAYER_CONFIG.GROUND_FRICTION;
 
-    if (room.mode === "high_friction") {
+    if (effectiveMode === "high_friction") {
       maxMoveSpeed *= 0.68;
       groundAccel *= 0.58;
       groundTurnAccel *= 0.85;
       groundFriction *= 2.6;
-    } else if (room.mode === "zero_friction") {
+    } else if (effectiveMode === "zero_friction") {
       groundAccel *= 0.42;
       groundTurnAccel *= 0.32;
       groundFriction = 0;
@@ -1918,10 +1931,12 @@
       const expectedBellIndex = activeChord.notes[game.chord.step];
       if (bell.index === expectedBellIndex) {
         game.chord.step += 1;
+        game.chord.stepTimer = CONFIG.CHORD_STEP_TIMEOUT;
         if (game.chord.step >= activeChord.notes.length) {
           const completedIdx = game.chord.index;
           game.chord.completed += 1;
           game.chord.step = 0;
+          game.chord.stepTimer = 0;
           game.chord.index = (game.chord.index + 1) % CONFIG.CHORD_SEQUENCES.length;
           game.chord.feedbackText = `${activeChord.name.toUpperCase()}! +${CONFIG.CHORD_BONUS}`;
           game.chord.feedbackType = "success";
@@ -2080,6 +2095,18 @@
     }
     if (game.chord.feedbackTimer > 0) {
       game.chord.feedbackTimer = Math.max(0, game.chord.feedbackTimer - dt);
+    }
+    // Time-sensitive repositioning countdown when a chord is in progress
+    if (game.state === GAME_STATE.PLAYING && game.chord.step > 0) {
+      game.chord.stepTimer -= dt;
+      if (game.chord.stepTimer <= 0) {
+        game.chord.step = 0;
+        game.chord.stepTimer = 0;
+        game.chord.feedbackText = "RESONANCE FADED — REPOSITION";
+        game.chord.feedbackType = "error";
+        game.chord.feedbackTimer = 1.4;
+        audio.playDiscord();
+      }
     }
 
     updatePlayer(dt);
@@ -3604,8 +3631,9 @@
     c.stroke();
 
     c.fillStyle = "#8b9a90";
+    const timerSuffix = game.chord.step > 0 ? ` (${game.chord.stepTimer.toFixed(1)}s)` : "";
     c.fillText(
-      `PUZZLE ${Math.min(game.chord.completed + 1, CONFIG.CHORD_SEQUENCES.length)}/${CONFIG.CHORD_SEQUENCES.length} · ${activeChord.name.toUpperCase()}`,
+      `PUZZLE ${Math.min(game.chord.completed + 1, CONFIG.CHORD_SEQUENCES.length)}/${CONFIG.CHORD_SEQUENCES.length} · ${activeChord.name.toUpperCase()}${timerSuffix}`,
       cx,
       topY + 11
     );
