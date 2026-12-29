@@ -536,6 +536,7 @@
       deadTrees: [],
       geysers: [],
       bells: [],
+      gates: [],
       bellWaves: [],
       bellPopups: [],
       platforms: [],
@@ -846,6 +847,57 @@
         oneWay: true,
         glow: 0.15,
       },
+      // Newly unlockable East Sanctum platforms behind the East Acoustic Gate
+      {
+        id: "sanctum_east_bridge",
+        kind: "catwalk",
+        label: "East Sanctum Bridge",
+        x: 1030,
+        y: 314,
+        width: 140,
+        height: 16,
+        solid: false,
+        oneWay: true,
+        glow: 0.35,
+      },
+      {
+        id: "sanctum_east_altar",
+        kind: "altar",
+        label: "East Sanctum Perch",
+        x: 1126,
+        y: 236,
+        width: 130,
+        height: 24,
+        solid: false,
+        oneWay: true,
+        glow: 0.9,
+      },
+    ];
+
+    // Locked acoustic gates connected to chord combinations
+    const gates = [
+      {
+        id: "gate_west_altar",
+        x: 526,
+        y: 312,
+        width: 24,
+        height: 214,
+        chordIndex: 0,
+        chordName: CONFIG.CHORD_SEQUENCES[0].name,
+        unlocked: false,
+        openProgress: 0,
+      },
+      {
+        id: "gate_east_sanctum",
+        x: 996,
+        y: 242,
+        width: 24,
+        height: 256,
+        chordIndex: 1,
+        chordName: CONFIG.CHORD_SEQUENCES[1].name,
+        unlocked: false,
+        openProgress: 0,
+      },
     ];
 
     // Hanging sagging chains tied to catwalks and frame top
@@ -927,6 +979,7 @@
       deadTrees,
       geysers,
       bells,
+      gates,
       bellWaves: [],
       bellPopups: [],
       platforms,
@@ -1120,6 +1173,35 @@
           p.touchingWall = 1;
         } else {
           p.x = plat.x + plat.width;
+          if (p.vx < 0) p.vx = 0;
+          p.touchingWall = -1;
+        }
+      }
+    }
+
+    // Solid collision against locked acoustic gates
+    for (const gate of game.entities.gates) {
+      if (gate.openProgress >= 0.85) continue;
+      if (!rectsOverlap(p.x, p.y, p.width, p.height, gate.x, gate.y, gate.width, gate.height)) {
+        continue;
+      }
+      if (p.vx >= 0 && prevRight <= gate.x + 2) {
+        p.x = gate.x - p.width;
+        p.vx = 0;
+        p.touchingWall = 1;
+      } else if (p.vx <= 0 && prevLeft >= gate.x + gate.width - 2) {
+        p.x = gate.x + gate.width;
+        p.vx = 0;
+        p.touchingWall = -1;
+      } else {
+        const pushLeft = p.x + p.width - gate.x;
+        const pushRight = gate.x + gate.width - p.x;
+        if (pushLeft < pushRight) {
+          p.x = gate.x - p.width;
+          if (p.vx > 0) p.vx = 0;
+          p.touchingWall = 1;
+        } else {
+          p.x = gate.x + gate.width;
           if (p.vx < 0) p.vx = 0;
           p.touchingWall = -1;
         }
@@ -1520,6 +1602,7 @@
       if (bell.index === expectedBellIndex) {
         game.chord.step += 1;
         if (game.chord.step >= activeChord.notes.length) {
+          const completedIdx = game.chord.index;
           game.chord.completed += 1;
           game.chord.step = 0;
           game.chord.index = (game.chord.index + 1) % CONFIG.CHORD_SEQUENCES.length;
@@ -1529,6 +1612,20 @@
           game.score += CONFIG.CHORD_BONUS;
           audio.playChord(activeChord.notes);
           syncHud();
+
+          // Unlock any acoustic gate bound to this chord
+          for (const gate of game.entities.gates) {
+            if (!gate.unlocked && gate.chordIndex === completedIdx) {
+              gate.unlocked = true;
+              spawnDustBurst(gate.x + gate.width * 0.5, gate.y + gate.height, 14, {
+                spreadX: 90,
+                minVy: -140,
+                maxVy: -30,
+                color: "242, 212, 124",
+                radius: 5,
+              });
+            }
+          }
         }
       } else {
         game.chord.step = 0;
@@ -1655,6 +1752,7 @@
 
     updatePlayer(dt);
     updateBells(dt);
+    updateGates(dt);
     updateDustParticles(dt);
 
     // Subtle parallax camera tracking (player bias + pointer + eerie breathing sway)
@@ -2138,6 +2236,67 @@
       c.quadraticCurveTo(mx, my, ch.x2, ch.y2);
       c.stroke();
       c.restore();
+    }
+  }
+
+  function updateGates(dt) {
+    for (const gate of game.entities.gates) {
+      if (gate.unlocked && gate.openProgress < 1) {
+        gate.openProgress = Math.min(1, gate.openProgress + dt * 1.15);
+      }
+    }
+  }
+
+  function renderGates(c) {
+    for (const gate of game.entities.gates) {
+      const ease = 1 - Math.pow(1 - gate.openProgress, 3);
+      const liftY = ease * (gate.height - 18);
+      const visibleH = Math.max(0, gate.height - liftY);
+
+      // Overhead stone lintel housing
+      c.fillStyle = PALETTE.ironDark;
+      c.fillRect(gate.x - 5, gate.y - 12, gate.width + 10, 14);
+      c.fillStyle = PALETTE.brassMid;
+      c.fillRect(gate.x - 5, gate.y - 12, gate.width + 10, 3);
+
+      if (visibleH > 2) {
+        // Retracting acoustic gate bars
+        c.fillStyle = "rgba(18, 24, 24, 0.92)";
+        c.fillRect(gate.x, gate.y, gate.width, visibleH);
+
+        c.strokeStyle = gate.unlocked ? PALETTE.brassHighlight : PALETTE.brassMid;
+        c.lineWidth = 2;
+        c.strokeRect(gate.x + 1, gate.y, gate.width - 2, visibleH);
+
+        // Vertical tuning bars
+        c.fillStyle = PALETTE.ironMid;
+        c.fillRect(gate.x + 6, gate.y + 4, 3, Math.max(0, visibleH - 8));
+        c.fillRect(gate.x + gate.width - 9, gate.y + 4, 3, Math.max(0, visibleH - 8));
+
+        // Glowing acoustic lock sigil while still closed
+        if (!gate.unlocked) {
+          const pulse = 0.65 + 0.35 * Math.sin(game.simTime * 3.2);
+          const cy = gate.y + gate.height * 0.5;
+          c.fillStyle = `rgba(228, 180, 95, ${(0.28 * pulse).toFixed(3)})`;
+          c.beginPath();
+          c.arc(gate.x + gate.width * 0.5, cy, 16, 0, Math.PI * 2);
+          c.fill();
+
+          c.strokeStyle = `rgba(242, 212, 124, ${(0.85 * pulse).toFixed(3)})`;
+          c.lineWidth = 1.6;
+          c.beginPath();
+          c.arc(gate.x + gate.width * 0.5, cy, 7, 0, Math.PI * 2);
+          c.stroke();
+
+          // Required chord label
+          c.save();
+          c.font = 'bold 9px ui-monospace, "Cascadia Code", Consolas, monospace';
+          c.textAlign = "center";
+          c.fillStyle = "rgba(242, 223, 176, 0.88)";
+          c.fillText(gate.chordName.toUpperCase(), gate.x + gate.width * 0.5, gate.y - 18);
+          c.restore();
+        }
+      }
     }
   }
 
@@ -2949,6 +3108,7 @@
     renderWaterPool(ctx);
     renderFogLayer(ctx, "front");
     renderPlatformsAndGround(ctx);
+    renderGates(ctx);
     renderDustParticles(ctx);
     renderPlayer(ctx);
     renderAshAndEmbers(ctx);
