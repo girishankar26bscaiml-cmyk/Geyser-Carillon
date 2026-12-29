@@ -669,6 +669,7 @@
   const game = {
     state: GAME_STATE.MENU,
     level: 1,
+    level1Completed: false,
     score: 0,
     health: CONFIG.MAX_HEALTH,
     maxHealth: CONFIG.MAX_HEALTH,
@@ -2039,6 +2040,9 @@
 
           if (game.chord.completed >= CONFIG.CHORD_SEQUENCES.length) {
             game.won = true;
+            if (game.level === 1) {
+              game.level1Completed = true;
+            }
             game.victoryTimer = 2.2;
             game.shakeTime = 0.4;
             audio.playChord([0, 1, 2, 3, 4]);
