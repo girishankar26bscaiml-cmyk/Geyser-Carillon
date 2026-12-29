@@ -25,6 +25,9 @@
     WATER_LEVEL_Y: 576,
     PARALLAX_RANGE_X: 28,
     PARALLAX_RANGE_Y: 8,
+    MAX_HEALTH: 3,
+    BELL_SCORE: 100,
+    BELL_NOTES: [220.0, 261.63, 293.66, 329.63, 392.0], // Haunting A-minor pentatonic
   });
 
   const PLAYER_CONFIG = Object.freeze({
@@ -131,17 +134,37 @@
     stage: document.getElementById("stage"),
     canvas: document.getElementById("gameCanvas"),
     hud: document.getElementById("hud"),
+    hudControlsBar: document.getElementById("hudControlsBar"),
+    healthPips: document.getElementById("healthPips"),
+    healthValue: document.getElementById("healthValue"),
+    progressTrack: document.getElementById("progressTrack"),
+    progressFill: document.getElementById("progressFill"),
+    progressValue: document.getElementById("progressValue"),
     scoreValue: document.getElementById("scoreValue"),
-    statusBadge: document.getElementById("statusBadge"),
+    timeValue: document.getElementById("timeValue"),
     menuOverlay: document.getElementById("menuOverlay"),
+    instructionsOverlay: document.getElementById("instructionsOverlay"),
     pauseOverlay: document.getElementById("pauseOverlay"),
     gameOverOverlay: document.getElementById("gameOverOverlay"),
+    pauseHealth: document.getElementById("pauseHealth"),
+    pauseProgress: document.getElementById("pauseProgress"),
+    pauseTime: document.getElementById("pauseTime"),
+    gameOverEyebrow: document.getElementById("gameOverEyebrow"),
+    gameOverTitle: document.getElementById("gameOverTitle"),
     finalScore: document.getElementById("finalScore"),
+    finalProgress: document.getElementById("finalProgress"),
+    finalTime: document.getElementById("finalTime"),
     startBtn: document.getElementById("startBtn"),
+    instructionsBtn: document.getElementById("instructionsBtn"),
+    closeInstructionsBtn: document.getElementById("closeInstructionsBtn"),
+    menuMuteBtn: document.getElementById("menuMuteBtn"),
+    helpBtn: document.getElementById("helpBtn"),
     pauseBtn: document.getElementById("pauseBtn"),
+    hudRestartBtn: document.getElementById("hudRestartBtn"),
     muteBtn: document.getElementById("muteBtn"),
     resumeBtn: document.getElementById("resumeBtn"),
     restartBtn: document.getElementById("restartBtn"),
+    pauseHelpBtn: document.getElementById("pauseHelpBtn"),
     menuBtn: document.getElementById("menuBtn"),
     playAgainBtn: document.getElementById("playAgainBtn"),
     gameOverMenuBtn: document.getElementById("gameOverMenuBtn"),
@@ -283,6 +306,19 @@
       return;
     }
 
+    if (code === "KeyH") {
+      toggleInstructions();
+      return;
+    }
+
+    // Close gameplay instructions overlay before handling other keys
+    if (game.instructionsOpen) {
+      if (code === "Escape" || code === "Enter" || code === "Space") {
+        setInstructionsOpen(false);
+      }
+      return;
+    }
+
     if (game.state === GAME_STATE.MENU) {
       if (code === "Space" || code === "Enter") {
         startGame();
@@ -293,6 +329,10 @@
     if (game.state === GAME_STATE.PLAYING) {
       if (code === "KeyP" || code === "Escape") {
         setState(GAME_STATE.PAUSED);
+        return;
+      }
+      if (code === "KeyR") {
+        startGame();
         return;
       }
       if (code === "Space" || code === "ArrowUp" || code === "KeyW") {
@@ -367,8 +407,35 @@
     },
     setMuted(muted) {
       this.muted = muted;
-      dom.muteBtn.textContent = muted ? "Muted" : "Sound On";
+      const label = muted ? "Muted" : "Sound On";
+      dom.muteBtn.textContent = label;
       dom.muteBtn.setAttribute("aria-pressed", String(muted));
+      dom.menuMuteBtn.textContent = label;
+      dom.menuMuteBtn.setAttribute("aria-pressed", String(muted));
+    },
+    playBell(freq, duration = 1.6, volume = 0.14) {
+      if (this.muted || !this.context || this.context.state !== "running") return;
+      const now = this.context.currentTime;
+      const osc = this.context.createOscillator();
+      const harmonic = this.context.createOscillator();
+      const gain = this.context.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now);
+      harmonic.type = "triangle";
+      harmonic.frequency.setValueAtTime(freq * 2.01, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(volume, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+      osc.connect(gain);
+      harmonic.connect(gain);
+      gain.connect(this.context.destination);
+      osc.start(now);
+      harmonic.start(now);
+      osc.stop(now + duration + 0.05);
+      harmonic.stop(now + duration + 0.05);
+    },
+    playHazard() {
+      this.playBell(88, 0.55, 0.18);
     },
   };
 
@@ -384,8 +451,18 @@
   const game = {
     state: GAME_STATE.MENU,
     score: 0,
+    health: CONFIG.MAX_HEALTH,
+    maxHealth: CONFIG.MAX_HEALTH,
+    progress: 0,
+    totalBells: CONFIG.GEYSER_COUNT,
+    won: false,
     elapsed: 0,
     simTime: 0,
+    lastHudSecond: -1,
+    instructionsOpen: false,
+    instructionsReturnState: null,
+    damageFlash: 0,
+    shakeTime: 0,
     debug: false,
     fps: 0,
     frameCount: 0,
@@ -552,6 +629,8 @@
       pulse: 0,
       tilt: (i - 2) * 0.018, // Slight unsettling inward lean
       hasBell: i === 0 || i === 2 || i === 4,
+      attuned: false,
+      attuneFlash: 0,
     }));
 
     // Structured playable ground surfaces & platforms (ready for collision physics)
@@ -786,26 +865,80 @@
     };
   }
 
+  function formatTime(totalSeconds) {
+    const secs = Math.max(0, Math.floor(totalSeconds));
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+  }
+
   function resetGameState() {
     game.score = 0;
+    game.health = CONFIG.MAX_HEALTH;
+    game.maxHealth = CONFIG.MAX_HEALTH;
+    game.progress = 0;
+    game.totalBells = CONFIG.GEYSER_COUNT;
+    game.won = false;
     game.elapsed = 0;
+    game.lastHudSecond = -1;
+    game.damageFlash = 0;
+    game.shakeTime = 0;
     game.entities = createWorldEntities();
     game.player = createPlayer();
     updateGroundDetection(game.player, null);
     syncHud();
   }
 
+  function setInstructionsOpen(open) {
+    if (open === game.instructionsOpen) return;
+
+    if (open) {
+      game.instructionsReturnState = game.state;
+      game.instructionsOpen = true;
+      // Suspend active play cleanly while reading gameplay instructions
+      if (game.state === GAME_STATE.PLAYING) {
+        game.state = GAME_STATE.PAUSED;
+        input.clear();
+      }
+      dom.menuOverlay.hidden = true;
+      dom.pauseOverlay.hidden = true;
+      dom.instructionsOverlay.hidden = false;
+      dom.closeInstructionsBtn.focus({ preventScroll: true });
+    } else {
+      game.instructionsOpen = false;
+      dom.instructionsOverlay.hidden = true;
+      const ret = game.instructionsReturnState || game.state;
+      game.instructionsReturnState = null;
+      setState(ret);
+    }
+  }
+
+  function toggleInstructions() {
+    if (game.state === GAME_STATE.GAME_OVER && !game.instructionsOpen) return;
+    setInstructionsOpen(!game.instructionsOpen);
+  }
+
   function setState(nextState) {
+    game.instructionsOpen = false;
+    game.instructionsReturnState = null;
+    dom.instructionsOverlay.hidden = true;
+
     game.state = nextState;
-    dom.statusBadge.textContent = nextState;
 
     dom.hud.hidden = nextState === GAME_STATE.MENU;
+    dom.hudControlsBar.hidden = nextState !== GAME_STATE.PLAYING;
     dom.menuOverlay.hidden = nextState !== GAME_STATE.MENU;
     dom.pauseOverlay.hidden = nextState !== GAME_STATE.PAUSED;
     dom.gameOverOverlay.hidden = nextState !== GAME_STATE.GAME_OVER;
 
+    syncHud();
+
     if (nextState === GAME_STATE.GAME_OVER) {
+      dom.gameOverEyebrow.textContent = game.won ? "Victory" : "Run Failed";
+      dom.gameOverTitle.textContent = game.won ? "Basin Attuned" : "Claimed by the Basin";
       dom.finalScore.textContent = String(game.score);
+      dom.finalProgress.textContent = `${game.progress}/${game.totalBells}`;
+      dom.finalTime.textContent = formatTime(game.elapsed);
     }
 
     if (nextState === GAME_STATE.PLAYING) {
@@ -822,7 +955,28 @@
   }
 
   function syncHud() {
+    const formattedTime = formatTime(game.elapsed);
     dom.scoreValue.textContent = String(game.score);
+    dom.timeValue.textContent = formattedTime;
+    dom.healthValue.textContent = `${game.health}/${game.maxHealth}`;
+    dom.progressValue.textContent = `${game.progress}/${game.totalBells}`;
+
+    const pct = game.totalBells > 0 ? (game.progress / game.totalBells) * 100 : 0;
+    dom.progressFill.style.width = `${pct.toFixed(1)}%`;
+    dom.progressTrack.setAttribute("aria-valuenow", String(game.progress));
+    dom.progressTrack.setAttribute("aria-valuemax", String(game.totalBells));
+
+    dom.healthPips.setAttribute("aria-valuenow", String(game.health));
+    const pips = dom.healthPips.children;
+    for (let i = 0; i < pips.length; i++) {
+      const active = i < game.health;
+      pips[i].classList.toggle("active", active && game.health > 1);
+      pips[i].classList.toggle("low", active && game.health === 1);
+    }
+
+    dom.pauseHealth.textContent = `${game.health}/${game.maxHealth}`;
+    dom.pauseProgress.textContent = `${game.progress}/${game.totalBells}`;
+    dom.pauseTime.textContent = formattedTime;
   }
 
   // ---------------------------------------------------------------------------
@@ -1117,8 +1271,8 @@
       });
     }
 
-    // Boiling pool fall splash & safe respawn on the left basalt bank
-    if (p.y > CONFIG.WATER_LEVEL_Y + 26) {
+    // Boiling pool hazard: lose 1 vitality, flash screen, respawn or end run
+    if (canControl && p.y > CONFIG.WATER_LEVEL_Y + 26) {
       spawnDustBurst(p.x + p.width * 0.5, CONFIG.WATER_LEVEL_Y + 4, 14, {
         spreadX: 140,
         minVy: -220,
@@ -1126,6 +1280,18 @@
         color: "198, 210, 148",
         radius: 6,
       });
+      audio.playHazard();
+      game.health = Math.max(0, game.health - 1);
+      game.damageFlash = 0.72;
+      game.shakeTime = 0.28;
+      syncHud();
+
+      if (game.health <= 0) {
+        game.won = false;
+        setState(GAME_STATE.GAME_OVER);
+        return;
+      }
+
       p.x = PLAYER_CONFIG.SPAWN_X;
       p.y = PLAYER_CONFIG.SPAWN_Y;
       p.vx = 0;
@@ -1135,9 +1301,44 @@
       p.touchingCeiling = false;
       p.dropThroughTimer = 0;
       p.dropThroughPlatformId = null;
-      p.respawnFlash = 0.65;
+      p.respawnFlash = 0.85;
       updateGroundDetection(p, null);
       p.coyoteTimer = PLAYER_CONFIG.COYOTE_TIME;
+    }
+
+    // Attune carillon bells as the player crosses each vent column
+    if (canControl) {
+      const centerX = p.x + p.width * 0.5;
+      const bottomY = p.y + p.height;
+      for (const vent of game.entities.geysers) {
+        if (vent.attuned) continue;
+        const topY = vent.baseY - vent.height;
+        if (
+          Math.abs(centerX - vent.x) <= 42 &&
+          bottomY >= topY - 50 &&
+          p.y < CONFIG.WATER_LEVEL_Y
+        ) {
+          vent.attuned = true;
+          vent.attuneFlash = 1.0;
+          game.progress += 1;
+          game.score += CONFIG.BELL_SCORE;
+          audio.playBell(CONFIG.BELL_NOTES[vent.index] || 329.63);
+          spawnDustBurst(vent.x, Math.min(bottomY, vent.baseY - 40), 12, {
+            spreadX: 110,
+            minVy: -180,
+            maxVy: -50,
+            color: "242, 212, 124",
+            radius: 4.5,
+          });
+          syncHud();
+
+          if (game.progress >= game.totalBells) {
+            game.won = true;
+            setState(GAME_STATE.GAME_OVER);
+            return;
+          }
+        }
+      }
     }
 
     // Smooth squash & stretch recovery toward (1, 1)
@@ -1219,6 +1420,18 @@
 
     if (game.state === GAME_STATE.PLAYING) {
       game.elapsed += dt;
+      const wholeSec = Math.floor(game.elapsed);
+      if (wholeSec !== game.lastHudSecond) {
+        game.lastHudSecond = wholeSec;
+        dom.timeValue.textContent = formatTime(game.elapsed);
+      }
+    }
+
+    if (game.damageFlash > 0) {
+      game.damageFlash = Math.max(0, game.damageFlash - dt * 1.8);
+    }
+    if (game.shakeTime > 0) {
+      game.shakeTime = Math.max(0, game.shakeTime - dt);
     }
 
     updatePlayer(dt);
@@ -1256,9 +1469,12 @@
     game.atmosphere.lightningFlash = Math.max(0, game.atmosphere.lightningFlash - dt * 1.45);
     game.atmosphere.thunderPulse = 0.5 + 0.5 * Math.sin(game.simTime * 0.85);
 
-    // Pulse geyser resonators
+    // Pulse geyser resonators & decay attunement flash
     for (const vent of game.entities.geysers) {
       vent.pulse = 0.5 + 0.5 * Math.sin(game.simTime * 1.15 + vent.phase);
+      if (vent.attuneFlash > 0) {
+        vent.attuneFlash = Math.max(0, vent.attuneFlash - dt * 1.4);
+      }
     }
 
     // Drift steam plumes upward from vents
@@ -1576,21 +1792,30 @@
       c.rotate(vent.tilt);
       c.translate(-vent.x, -vent.baseY);
 
-      // Sickly sulfurous vent glow behind the mouth
-      const mouthGlow = c.createRadialGradient(
-        vent.x,
-        topY,
-        4,
-        vent.x,
-        topY,
-        52 + vent.pulse * 22
-      );
-      mouthGlow.addColorStop(0, `rgba(216, 194, 102, ${(0.22 + vent.pulse * 0.16).toFixed(3)})`);
-      mouthGlow.addColorStop(1, "rgba(120, 128, 72, 0)");
+      // Vent glow (intensifies to radiant golden beacon once attuned)
+      const glowRadius = (vent.attuned ? 86 : 52) + vent.pulse * 24 + vent.attuneFlash * 46;
+      const mouthGlow = c.createRadialGradient(vent.x, topY, 4, vent.x, topY, glowRadius);
+      if (vent.attuned) {
+        mouthGlow.addColorStop(0, `rgba(248, 224, 134, ${(0.58 + vent.pulse * 0.22).toFixed(3)})`);
+        mouthGlow.addColorStop(0.5, "rgba(218, 182, 88, 0.2)");
+        mouthGlow.addColorStop(1, "rgba(180, 148, 62, 0)");
+      } else {
+        mouthGlow.addColorStop(0, `rgba(216, 194, 102, ${(0.22 + vent.pulse * 0.16).toFixed(3)})`);
+        mouthGlow.addColorStop(1, "rgba(120, 128, 72, 0)");
+      }
       c.fillStyle = mouthGlow;
       c.beginPath();
-      c.arc(vent.x, topY, 52 + vent.pulse * 22, 0, Math.PI * 2);
+      c.arc(vent.x, topY, glowRadius, 0, Math.PI * 2);
       c.fill();
+
+      // Subtle rising harmonic beam when attuned
+      if (vent.attuned) {
+        const beam = c.createLinearGradient(vent.x, topY - 260, vent.x, topY);
+        beam.addColorStop(0, "rgba(242, 212, 122, 0)");
+        beam.addColorStop(1, `rgba(242, 212, 122, ${(0.12 + vent.attuneFlash * 0.28).toFixed(3)})`);
+        c.fillStyle = beam;
+        c.fillRect(vent.x - halfW * 0.48, topY - 260, vent.width * 0.48, 260);
+      }
 
       // Tarnished bronze / verdigris pipe resonator
       const brass = c.createLinearGradient(vent.x - halfW, 0, vent.x + halfW, 0);
@@ -1626,8 +1851,20 @@
 
       // Slit resonance aperture glowing faintly from heat within
       const glowH = 26 + vent.pulse * 12;
-      c.fillStyle = `rgba(218, 192, 102, ${(0.28 + vent.pulse * 0.32).toFixed(3)})`;
+      c.fillStyle = vent.attuned
+        ? `rgba(255, 232, 148, ${(0.72 + vent.pulse * 0.26).toFixed(3)})`
+        : `rgba(218, 192, 102, ${(0.28 + vent.pulse * 0.32).toFixed(3)})`;
       c.fillRect(vent.x - 4, topY + 26, 8, glowH);
+
+      // Pulsing beacon ring above un-attuned vents during active play
+      if (!vent.attuned && game.state === GAME_STATE.PLAYING) {
+        const ringR = 10 + vent.pulse * 6;
+        c.strokeStyle = `rgba(224, 192, 106, ${(0.28 + (1 - vent.pulse) * 0.34).toFixed(3)})`;
+        c.lineWidth = 1.6;
+        c.beginPath();
+        c.arc(vent.x, topY - 18, ringR, 0, Math.PI * 2);
+        c.stroke();
+      }
 
       // Optional hanging bell yoke near the top of key vents
       if (vent.hasBell) {
@@ -2193,6 +2430,22 @@
     c.fillStyle = vignette;
     c.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
+    // Brief crimson vignette pulse after boiling pool damage
+    if (game.damageFlash > 0.01) {
+      const dmg = c.createRadialGradient(
+        CONFIG.WIDTH * 0.5,
+        CONFIG.HEIGHT * 0.5,
+        CONFIG.WIDTH * 0.16,
+        CONFIG.WIDTH * 0.5,
+        CONFIG.HEIGHT * 0.5,
+        CONFIG.WIDTH * 0.65
+      );
+      dmg.addColorStop(0, "rgba(180, 42, 32, 0)");
+      dmg.addColorStop(1, `rgba(196, 52, 38, ${(game.damageFlash * 0.62).toFixed(3)})`);
+      c.fillStyle = dmg;
+      c.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+    }
+
     // Subtle shifting film grain texture
     if (grainPattern) {
       c.save();
@@ -2282,6 +2535,15 @@
   }
 
   function render() {
+    ctx.save();
+    if (game.shakeTime > 0) {
+      const mag = game.shakeTime * 18;
+      ctx.translate(
+        (Math.random() - 0.5) * mag,
+        (Math.random() - 0.5) * mag
+      );
+    }
+
     renderSkyAndMoon(ctx);
     renderBackgroundLayers(ctx);
     renderSteamPlumes(ctx);
@@ -2296,6 +2558,7 @@
     renderForegroundFraming(ctx);
     renderAtmospherePost(ctx);
     renderDebugOverlay(ctx);
+    ctx.restore();
   }
 
   // ---------------------------------------------------------------------------
@@ -2366,14 +2629,20 @@
     dom.canvas.addEventListener("pointerleave", handlePointerLeave);
 
     dom.startBtn.addEventListener("click", startGame);
+    dom.instructionsBtn.addEventListener("click", () => setInstructionsOpen(true));
+    dom.closeInstructionsBtn.addEventListener("click", () => setInstructionsOpen(false));
+    dom.menuMuteBtn.addEventListener("click", toggleMute);
+    dom.helpBtn.addEventListener("click", () => setInstructionsOpen(true));
     dom.pauseBtn.addEventListener("click", () => {
       if (game.state === GAME_STATE.PLAYING) {
         setState(GAME_STATE.PAUSED);
       }
     });
+    dom.hudRestartBtn.addEventListener("click", startGame);
     dom.muteBtn.addEventListener("click", toggleMute);
     dom.resumeBtn.addEventListener("click", () => setState(GAME_STATE.PLAYING));
     dom.restartBtn.addEventListener("click", startGame);
+    dom.pauseHelpBtn.addEventListener("click", () => setInstructionsOpen(true));
     dom.playAgainBtn.addEventListener("click", startGame);
     dom.menuBtn.addEventListener("click", () => {
       resetGameState();

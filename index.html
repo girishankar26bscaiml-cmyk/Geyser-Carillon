@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Geyser Carillon — HTML5 Canvas game foundation" />
+  <meta name="description" content="Geyser Carillon — geothermal horror platformer" />
   <title>Geyser Carillon</title>
   <link rel="stylesheet" href="style.css" />
   <script src="game.js" defer></script>
@@ -21,56 +21,163 @@
         Your browser does not support the HTML5 canvas element.
       </canvas>
 
-      <!-- Minimal HUD (shown during active play) -->
+      <!-- Active Gameplay HUD -->
       <header class="hud" id="hud" hidden>
-        <div class="hud-group">
-          <span class="hud-label">Score</span>
-          <span class="hud-value" id="scoreValue">0</span>
+        <div class="hud-group hud-left">
+          <!-- Health / Vitality indicator -->
+          <div class="hud-panel" aria-label="Vitality">
+            <span class="hud-label">Vitality</span>
+            <div class="health-pips" id="healthPips" role="meter" aria-valuemin="0" aria-valuemax="3" aria-valuenow="3" aria-label="Vitality remaining">
+              <span class="health-pip active"></span>
+              <span class="health-pip active"></span>
+              <span class="health-pip active"></span>
+            </div>
+            <span class="hud-value compact" id="healthValue">3/3</span>
+          </div>
+
+          <!-- Progress / Carillon Bells indicator -->
+          <div class="hud-panel" aria-label="Carillon progress">
+            <span class="hud-label">Bells</span>
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0" id="progressTrack">
+              <div class="progress-fill" id="progressFill"></div>
+            </div>
+            <span class="hud-value compact" id="progressValue">0/5</span>
+          </div>
         </div>
+
         <div class="hud-group hud-right">
-          <span class="hud-pill" id="statusBadge">PLAYING</span>
+          <div class="hud-panel hud-stats">
+            <span class="hud-stat"><span class="hud-label">Score</span> <strong class="hud-value compact" id="scoreValue">0</strong></span>
+            <span class="hud-stat"><span class="hud-label">Time</span> <strong class="hud-value compact" id="timeValue">00:00</strong></span>
+          </div>
+          <button class="icon-btn" id="helpBtn" type="button" title="Gameplay Instructions (H)">Controls</button>
           <button class="icon-btn" id="pauseBtn" type="button" title="Pause (P)">Pause</button>
+          <button class="icon-btn" id="hudRestartBtn" type="button" title="Restart Run (R)">Restart</button>
           <button class="icon-btn" id="muteBtn" type="button" title="Mute (M)" aria-pressed="false">Sound On</button>
         </div>
       </header>
 
-      <!-- Title Overlay -->
+      <!-- Subtle bottom gameplay bar shown during play -->
+      <footer class="hud-instructions-bar" id="hudControlsBar" hidden aria-label="Quick controls">
+        <span><kbd>A</kbd><kbd>D</kbd> / <kbd>&larr;</kbd><kbd>&rarr;</kbd> Move</span>
+        <span><kbd>W</kbd>/<kbd>&uarr;</kbd>/<kbd>Space</kbd> Jump</span>
+        <span><kbd>S</kbd>/<kbd>&darr;</kbd> Drop</span>
+        <span><kbd>P</kbd> Pause</span>
+        <span><kbd>R</kbd> Restart</span>
+        <span><kbd>H</kbd> Help</span>
+      </footer>
+
+      <!-- Main Menu Overlay -->
       <section class="overlay" id="menuOverlay" aria-labelledby="gameTitle">
-        <div class="overlay-card">
+        <div class="overlay-card menu-card">
           <p class="eyebrow">Geothermal Horror Basin</p>
           <h1 id="gameTitle">Geyser Carillon</h1>
-          <p class="subtitle">Sulfur vents murmur beneath tarnished bells. Explore the fog-choked basin.</p>
-          <button class="primary-btn" id="startBtn" type="button">Start</button>
+          <div class="card-divider" aria-hidden="true"></div>
+          <p class="subtitle">
+            Cross the fog-choked sulfur basin, evade the boiling depths, and attune all five tarnished carillon bells.
+          </p>
+
+          <div class="menu-actions">
+            <button class="primary-btn btn-wide" id="startBtn" type="button">Play</button>
+            <div class="btn-row">
+              <button class="secondary-btn" id="instructionsBtn" type="button">How to Play</button>
+              <button class="secondary-btn" id="menuMuteBtn" type="button" aria-pressed="false">Sound On</button>
+            </div>
+          </div>
+
           <p class="controls-hint">
-            <kbd>A</kbd>/<kbd>D</kbd> or <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> Move &nbsp;&middot;&nbsp;
-            <kbd>W</kbd>/<kbd>&uarr;</kbd>/<kbd>Space</kbd> Jump &nbsp;&middot;&nbsp;
+            <kbd>A</kbd>/<kbd>D</kbd> Move &nbsp;&middot;&nbsp;
+            <kbd>W</kbd>/<kbd>Space</kbd> Jump &nbsp;&middot;&nbsp;
+            <kbd>S</kbd> Drop &nbsp;&middot;&nbsp;
             <kbd>P</kbd> Pause &nbsp;&middot;&nbsp;
-            <kbd>M</kbd> Mute &nbsp;&middot;&nbsp;
+            <kbd>R</kbd> Restart &nbsp;&middot;&nbsp;
             <kbd>`</kbd> Debug
           </p>
+        </div>
+      </section>
+
+      <!-- Gameplay Instructions Overlay -->
+      <section class="overlay" id="instructionsOverlay" hidden aria-labelledby="instructionsTitle">
+        <div class="overlay-card instructions-card">
+          <p class="eyebrow">Field Guide</p>
+          <h2 id="instructionsTitle">How to Play</h2>
+          <p class="instructions-goal">
+            Traverse the basalt slabs, sinter ledges, and iron catwalks to attune all <strong>5 Carillon Bells</strong>. Falling into the boiling sulfur pool drains <strong>1 Vitality</strong>.
+          </p>
+
+          <ul class="key-list">
+            <li><span class="key-combo"><kbd>A</kbd><kbd>D</kbd> / <kbd>&larr;</kbd><kbd>&rarr;</kbd></span><span>Move left and right</span></li>
+            <li><span class="key-combo"><kbd>W</kbd>/<kbd>&uarr;</kbd>/<kbd>Space</kbd></span><span>Jump (tap for short-hop, hold for full arc)</span></li>
+            <li><span class="key-combo"><kbd>S</kbd>/<kbd>&darr;</kbd></span><span>Drop through catwalks, ledges, and altar</span></li>
+            <li><span class="key-combo"><kbd>P</kbd> / <kbd>Esc</kbd></span><span>Pause or resume the run</span></li>
+            <li><span class="key-combo"><kbd>R</kbd></span><span>Restart immediately</span></li>
+            <li><span class="key-combo"><kbd>M</kbd></span><span>Toggle sound</span></li>
+            <li><span class="key-combo"><kbd>H</kbd></span><span>Open or close this guide</span></li>
+            <li><span class="key-combo"><kbd>`</kbd> / <kbd>F3</kbd></span><span>Toggle debug bounds &amp; sensors</span></li>
+          </ul>
+
+          <div class="btn-row">
+            <button class="primary-btn" id="closeInstructionsBtn" type="button">Back</button>
+          </div>
         </div>
       </section>
 
       <!-- Pause Overlay -->
       <section class="overlay" id="pauseOverlay" hidden aria-labelledby="pauseTitle">
         <div class="overlay-card compact">
+          <p class="eyebrow">Run Suspended</p>
           <h2 id="pauseTitle">Paused</h2>
-          <div class="btn-row">
-            <button class="primary-btn" id="resumeBtn" type="button">Resume</button>
-            <button class="secondary-btn" id="restartBtn" type="button">Restart</button>
-            <button class="secondary-btn" id="menuBtn" type="button">Title</button>
+
+          <div class="snapshot-grid">
+            <div class="snapshot-item">
+              <span class="hud-label">Vitality</span>
+              <strong id="pauseHealth">3/3</strong>
+            </div>
+            <div class="snapshot-item">
+              <span class="hud-label">Bells</span>
+              <strong id="pauseProgress">0/5</strong>
+            </div>
+            <div class="snapshot-item">
+              <span class="hud-label">Time</span>
+              <strong id="pauseTime">00:00</strong>
+            </div>
+          </div>
+
+          <div class="menu-actions">
+            <button class="primary-btn btn-wide" id="resumeBtn" type="button">Resume</button>
+            <div class="btn-row">
+              <button class="secondary-btn" id="restartBtn" type="button">Restart</button>
+              <button class="secondary-btn" id="pauseHelpBtn" type="button">How to Play</button>
+              <button class="secondary-btn" id="menuBtn" type="button">Main Menu</button>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Game Over Overlay -->
+      <!-- Game Over / Victory Overlay -->
       <section class="overlay" id="gameOverOverlay" hidden aria-labelledby="gameOverTitle">
         <div class="overlay-card compact">
-          <h2 id="gameOverTitle">Run Complete</h2>
-          <p class="score-summary">Score: <strong id="finalScore">0</strong></p>
+          <p class="eyebrow" id="gameOverEyebrow">Run Complete</p>
+          <h2 id="gameOverTitle">Claimed by the Basin</h2>
+
+          <div class="snapshot-grid">
+            <div class="snapshot-item">
+              <span class="hud-label">Score</span>
+              <strong id="finalScore">0</strong>
+            </div>
+            <div class="snapshot-item">
+              <span class="hud-label">Bells</span>
+              <strong id="finalProgress">0/5</strong>
+            </div>
+            <div class="snapshot-item">
+              <span class="hud-label">Time</span>
+              <strong id="finalTime">00:00</strong>
+            </div>
+          </div>
+
           <div class="btn-row">
-            <button class="primary-btn" id="playAgainBtn" type="button">Play Again</button>
-            <button class="secondary-btn" id="gameOverMenuBtn" type="button">Title</button>
+            <button class="primary-btn" id="playAgainBtn" type="button">Restart</button>
+            <button class="secondary-btn" id="gameOverMenuBtn" type="button">Main Menu</button>
           </div>
         </div>
       </section>
