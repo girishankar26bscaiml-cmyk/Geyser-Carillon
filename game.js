@@ -673,6 +673,7 @@
       deadTrees: [],
       geysers: [],
       bells: [],
+      stations: [],
       gates: [],
       bellWaves: [],
       bellPopups: [],
@@ -1016,6 +1017,37 @@
       },
     ];
 
+    // Multiple carillon stations forming interconnected puzzle routes
+    const stations = [
+      {
+        id: "station_west",
+        label: "West Basin Station",
+        x: 136,
+        y: 506,
+        chordIndex: 0,
+        gateId: "gate_west_altar",
+        solved: false,
+      },
+      {
+        id: "station_center",
+        label: "Altar Station",
+        x: 640,
+        y: 472,
+        chordIndex: 1,
+        gateId: "gate_east_sanctum",
+        solved: false,
+      },
+      {
+        id: "station_east",
+        label: "Sanctum Station",
+        x: 1190,
+        y: 236,
+        chordIndex: 2,
+        gateId: null,
+        solved: false,
+      },
+    ];
+
     // Locked acoustic gates connected to chord combinations
     const gates = [
       {
@@ -1121,6 +1153,7 @@
       deadTrees,
       geysers,
       bells,
+      stations,
       gates,
       bellWaves: [],
       bellPopups: [],
@@ -1814,7 +1847,12 @@
           audio.playChord(activeChord.notes);
           syncHud();
 
-          // Unlock any acoustic gate bound to this chord
+          // Mark matching carillon station solved & unlock its connected acoustic gate
+          for (const st of game.entities.stations) {
+            if (!st.solved && st.chordIndex === completedIdx) {
+              st.solved = true;
+            }
+          }
           for (const gate of game.entities.gates) {
             if (!gate.unlocked && gate.chordIndex === completedIdx) {
               gate.unlocked = true;
@@ -1827,6 +1865,12 @@
                 radius: 5,
               });
             }
+          }
+
+          if (game.chord.completed >= CONFIG.CHORD_SEQUENCES.length) {
+            game.won = true;
+            setState(GAME_STATE.GAME_OVER);
+            return;
           }
         }
       } else {
@@ -2570,6 +2614,30 @@
       if (gate.unlocked && gate.openProgress < 1) {
         gate.openProgress = Math.min(1, gate.openProgress + dt * 1.15);
       }
+    }
+  }
+
+  function renderCarillonStations(c) {
+    for (const st of game.entities.stations) {
+      const active = !st.solved && st.chordIndex === game.chord.index;
+      c.save();
+      // Pedestal base
+      c.fillStyle = PALETTE.ironDark;
+      c.fillRect(st.x - 14, st.y - 26, 28, 26);
+      c.fillStyle = st.solved ? PALETTE.brassHighlight : PALETTE.brassMid;
+      c.fillRect(st.x - 16, st.y - 28, 32, 4);
+
+      // Resonance crystal / lantern atop pedestal
+      const glowColor = st.solved
+        ? "rgba(248, 224, 134, 0.9)"
+        : active
+          ? "rgba(109, 211, 216, 0.9)"
+          : "rgba(154, 178, 162, 0.35)";
+      c.fillStyle = glowColor;
+      c.beginPath();
+      c.arc(st.x, st.y - 36, active ? 6 + Math.sin(game.simTime * 5) * 1.5 : 5, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
     }
   }
 
@@ -3414,7 +3482,11 @@
     c.stroke();
 
     c.fillStyle = "#8b9a90";
-    c.fillText(`CHORD: ${activeChord.name.toUpperCase()}`, cx, topY + 11);
+    c.fillText(
+      `PUZZLE ${Math.min(game.chord.completed + 1, CONFIG.CHORD_SEQUENCES.length)}/${CONFIG.CHORD_SEQUENCES.length} · ${activeChord.name.toUpperCase()}`,
+      cx,
+      topY + 11
+    );
 
     // Note sequence pips
     const startX = cx - ((activeChord.notes.length - 1) * 44) * 0.5;
@@ -3544,6 +3616,7 @@
     renderWaterPool(ctx);
     renderFogLayer(ctx, "front");
     renderPlatformsAndGround(ctx);
+    renderCarillonStations(ctx);
     renderGates(ctx);
     renderDustParticles(ctx);
     renderPlayer(ctx);
