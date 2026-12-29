@@ -565,6 +565,51 @@
       this.playBell(103.83, 0.45, 0.16);
       this.playBell(110.0, 0.45, 0.16);
     },
+    playSuspenseCue() {
+      if (this.muted || !this.context || this.context.state !== "running") return;
+      const now = this.context.currentTime;
+      [146.83, 151.5].forEach((freq) => {
+        const osc = this.context.createOscillator();
+        const gain = this.context.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.045, now + 0.6);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + 2.4);
+        osc.connect(gain);
+        gain.connect(this.context.destination);
+        osc.start(now);
+        osc.stop(now + 2.5);
+      });
+    },
+    playSteamDisturbance() {
+      if (this.muted || !this.context || this.context.state !== "running") return;
+      const now = this.context.currentTime;
+      const bufSize = Math.floor(this.context.sampleRate * 0.8);
+      const buf = this.context.createBuffer(1, bufSize, this.context.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const src = this.context.createBufferSource();
+      src.buffer = buf;
+
+      const filter = this.context.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(1350, now + 0.5);
+
+      const gain = this.context.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.06, now + 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.context.destination);
+      src.start(now);
+      src.stop(now + 0.8);
+    },
   };
 
   function toggleMute() {
@@ -615,6 +660,8 @@
       lightningFlash: 0,
       lightningCooldown: 7.5,
       thunderPulse: 0,
+      mysteryCooldown: 7.0,
+      shadowFigure: null,
     },
     player: null,
     entities: {
@@ -1945,6 +1992,49 @@
     game.atmosphere.lightningFlash = Math.max(0, game.atmosphere.lightningFlash - dt * 1.45);
     game.atmosphere.thunderPulse = 0.5 + 0.5 * Math.sin(game.simTime * 0.85);
 
+    // Mysterious environmental events (unexpected steam disturbances, distant shadows, phantom bells)
+    game.atmosphere.mysteryCooldown -= dt;
+    if (game.atmosphere.mysteryCooldown <= 0) {
+      game.atmosphere.mysteryCooldown = 8.5 + Math.random() * 6.5;
+      const roll = Math.random();
+      if (roll < 0.4) {
+        // Unexpected steam disturbance on the boiling pool
+        const sx = 240 + Math.random() * 800;
+        spawnDustBurst(sx, CONFIG.WATER_LEVEL_Y + 4, 16, {
+          spreadX: 115,
+          minVy: -190,
+          maxVy: -50,
+          color: "184, 202, 178",
+          radius: 7,
+        });
+        audio.playSteamDisturbance();
+      } else if (roll < 0.8) {
+        // Distant shadow figure materializing on the caldera ridge
+        game.atmosphere.shadowFigure = {
+          x: 180 + Math.random() * 920,
+          y: 428,
+          age: 0,
+          lifetime: 3.2 + Math.random() * 1.4,
+        };
+        audio.playSuspenseCue();
+      } else {
+        // Phantom bell sway & faint distant chime
+        const bells = game.entities.bells;
+        if (bells.length > 0) {
+          const b = bells[Math.floor(Math.random() * bells.length)];
+          b.swingVel += (Math.random() > 0.5 ? 1 : -1) * 2.4;
+          audio.playBell(b.note, 1.8, 0.045);
+        }
+      }
+    }
+
+    if (game.atmosphere.shadowFigure) {
+      game.atmosphere.shadowFigure.age += dt;
+      if (game.atmosphere.shadowFigure.age >= game.atmosphere.shadowFigure.lifetime) {
+        game.atmosphere.shadowFigure = null;
+      }
+    }
+
     // Pulse geyser resonators, timed pressure cycles & decay attunement/steam surge
     for (const vent of game.entities.geysers) {
       vent.pulse = 0.5 + 0.5 * Math.sin(game.simTime * 1.15 + vent.phase);
@@ -2240,6 +2330,26 @@
     c.fill();
     for (const tree of game.entities.deadTrees) {
       renderDeadTree(c, tree);
+    }
+    if (game.atmosphere.shadowFigure) {
+      const sf = game.atmosphere.shadowFigure;
+      const t = sf.age / sf.lifetime;
+      const alpha = Math.sin(t * Math.PI) * 0.78;
+      c.save();
+      c.translate(sf.x, sf.y);
+      c.fillStyle = `rgba(5, 8, 9, ${alpha.toFixed(3)})`;
+      c.beginPath();
+      c.moveTo(-10, 12);
+      c.lineTo(-7, -34);
+      c.quadraticCurveTo(0, -48, 7, -34);
+      c.lineTo(10, 12);
+      c.closePath();
+      c.fill();
+      // Faint pale eyes watching from the ridge
+      c.fillStyle = `rgba(222, 226, 198, ${(alpha * 0.75).toFixed(3)})`;
+      c.fillRect(-3, -36, 2, 2);
+      c.fillRect(2, -36, 2, 2);
+      c.restore();
     }
     c.restore();
 
