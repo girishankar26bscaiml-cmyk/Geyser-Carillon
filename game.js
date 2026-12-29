@@ -737,6 +737,7 @@
       runCycle: 0,
       stepDustAccum: 0,
       landTimer: 0,
+      strikeTimer: 0,
       scaleX: 1,
       scaleY: 1,
       cloakAngle: 0,
@@ -863,6 +864,7 @@
       hovered: false,
       swingAngle: 0,
       swingVel: 0,
+      strikeScale: 1,
       ringTimer: 0,
       cooldown: 0,
     }));
@@ -1606,6 +1608,9 @@
     if (p.landTimer > 0) {
       p.landTimer = Math.max(0, p.landTimer - dt);
     }
+    if (p.strikeTimer > 0) {
+      p.strikeTimer = Math.max(0, p.strikeTimer - dt);
+    }
 
     // Determine current room friction state (Deep Caldera alternates friction every 5.5s)
     const playerCenterX = p.x + p.width * 0.5;
@@ -1888,7 +1893,11 @@
     const vent = game.entities.geysers[bell.ventIndex];
     bell.cooldown = 0.28;
     bell.ringTimer = 1.1;
+    bell.strikeScale = 1.2;
     bell.swingVel += impulseDir * 6.5;
+    if (game.player) {
+      game.player.strikeTimer = 0.26;
+    }
 
     if (vent) {
       vent.steamSurge = 1.0;
@@ -2039,6 +2048,9 @@
     for (const bell of game.entities.bells) {
       if (bell.cooldown > 0) bell.cooldown = Math.max(0, bell.cooldown - dt);
       if (bell.ringTimer > 0) bell.ringTimer = Math.max(0, bell.ringTimer - dt);
+      if (bell.strikeScale > 1) {
+        bell.strikeScale += (1 - bell.strikeScale) * Math.min(1, dt * 14);
+      }
 
       // Damped pendulum swing physics
       const spring = -26 * bell.swingAngle - 3.6 * bell.swingVel;
@@ -2917,10 +2929,11 @@
         c.setLineDash([]);
       }
 
-      // Swinging tuned bell body (with post-strike flash glow)
+      // Swinging tuned bell body (with post-strike flash glow & recoil scale)
       c.save();
       c.translate(bell.x, bell.y - 24);
       c.rotate(bell.swingAngle);
+      c.scale(bell.strikeScale, 2 - bell.strikeScale);
       c.translate(0, 24);
 
       const strikeGlow = Math.min(1, bell.ringTimer / 0.5);
@@ -3320,6 +3333,12 @@
       bodyLean = 0.1;
       leftLegAngle = 0.2;
       rightLegAngle = -0.2;
+    }
+
+    if (p.strikeTimer > 0) {
+      const strikeT = Math.sin((p.strikeTimer / 0.26) * Math.PI);
+      armAngle -= strikeT * 0.95;
+      bodyLean += strikeT * 0.12;
     }
 
     c.save();
