@@ -27,7 +27,9 @@
     PARALLAX_RANGE_Y: 8,
     MAX_HEALTH: 3,
     BELL_SCORE: 100,
+    BELL_INTERACT_RADIUS: 78,
     BELL_NOTES: [220.0, 261.63, 293.66, 329.63, 392.0], // Haunting A-minor pentatonic
+    BELL_LABELS: ["A3", "C4", "D4", "E4", "G4"],
   });
 
   const PLAYER_CONFIG = Object.freeze({
@@ -335,6 +337,10 @@
         startGame();
         return;
       }
+      if (code === "KeyE" || code === "KeyF") {
+        interactWithNearestBell();
+        return;
+      }
       if (code === "Space" || code === "ArrowUp" || code === "KeyW") {
         input.jumpBufferTimer = PLAYER_CONFIG.JUMP_BUFFER_TIME;
       }
@@ -487,6 +493,8 @@
       distantFumaroles: [],
       deadTrees: [],
       geysers: [],
+      bells: [],
+      bellWaves: [],
       platforms: [],
       chains: [],
       steamParticles: [],
@@ -619,6 +627,8 @@
     const ventPositions = [278, 456, 640, 824, 1002];
     const ventHeights = [190, 232, 276, 224, 182];
     const ventWidths = [56, 62, 74, 62, 56];
+    const bellYPositions = [386, 374, 406, 370, 382];
+
     const geysers = ventPositions.map((x, i) => ({
       index: i,
       x,
@@ -627,10 +637,28 @@
       width: ventWidths[i],
       phase: i * 1.28,
       pulse: 0,
+      steamSurge: 0,
       tilt: (i - 2) * 0.018, // Slight unsettling inward lean
-      hasBell: i === 0 || i === 2 || i === 4,
+      hasBell: true,
       attuned: false,
       attuneFlash: 0,
+    }));
+
+    // Interactive tuned carillon bells suspended on each vent rig
+    const bells = geysers.map((vent, i) => ({
+      index: i,
+      ventIndex: i,
+      x: vent.x,
+      y: bellYPositions[i],
+      radius: 20,
+      note: CONFIG.BELL_NOTES[i],
+      label: CONFIG.BELL_LABELS[i],
+      attuned: false,
+      inRange: false,
+      swingAngle: 0,
+      swingVel: 0,
+      ringTimer: 0,
+      cooldown: 0,
     }));
 
     // Structured playable ground surfaces & platforms (ready for collision physics)
@@ -854,6 +882,8 @@
       distantFumaroles,
       deadTrees,
       geysers,
+      bells,
+      bellWaves: [],
       platforms,
       chains,
       steamParticles,
@@ -1306,37 +1336,15 @@
       p.coyoteTimer = PLAYER_CONFIG.COYOTE_TIME;
     }
 
-    // Attune carillon bells as the player crosses each vent column
+    // Direct touch/jump strike on carillon bells
     if (canControl) {
       const centerX = p.x + p.width * 0.5;
-      const bottomY = p.y + p.height;
-      for (const vent of game.entities.geysers) {
-        if (vent.attuned) continue;
-        const topY = vent.baseY - vent.height;
-        if (
-          Math.abs(centerX - vent.x) <= 42 &&
-          bottomY >= topY - 50 &&
-          p.y < CONFIG.WATER_LEVEL_Y
-        ) {
-          vent.attuned = true;
-          vent.attuneFlash = 1.0;
-          game.progress += 1;
-          game.score += CONFIG.BELL_SCORE;
-          audio.playBell(CONFIG.BELL_NOTES[vent.index] || 329.63);
-          spawnDustBurst(vent.x, Math.min(bottomY, vent.baseY - 40), 12, {
-            spreadX: 110,
-            minVy: -180,
-            maxVy: -50,
-            color: "242, 212, 124",
-            radius: 4.5,
-          });
-          syncHud();
-
-          if (game.progress >= game.totalBells) {
-            game.won = true;
-            setState(GAME_STATE.GAME_OVER);
-            return;
-          }
+      const centerY = p.y + p.height * 0.5;
+      for (const bell of game.entities.bells) {
+        const dist = Math.hypot(centerX - bell.x, centerY - bell.y);
+        if (dist <= bell.radius + 16 && bell.cooldown <= 0) {
+          ringBell(bell, centerX <= bell.x ? 1 : -1);
+          if (game.state !== GAME_STATE.PLAYING) return;
         }
       }
     }
@@ -1395,6 +1403,106 @@
     }
   }
 
+  function ringBell(bell, impulseDir = 1) {
+    if (!bell || bell.cooldown > 0) return;
+
+    const vent = game.entities.geysers[bell.ventIndex];
+    bell.cooldown = 0.28;
+    bell.ringTimer = 1.1;
+    bell.swingVel += impulseDir * 6.5;
+
+    if (vent) {
+      vent.steamSurge = 1.0;
+    }
+
+    audio.playBell(bell.note);
+
+    game.entities.bellWaves.push({
+      x: bell.x,
+      y: bell.y,
+      radius: 14,
+      maxRadius: 110,
+      age: 0,
+      lifetime: 0.7,
+      attuned: bell.attuned,
+    });
+
+    spawnDustBurst(bell.x, bell.y, 10, {
+      spreadX: 110,
+      minVy: -150,
+      maxVy: -40,
+      color: "242, 212, 124",
+      radius: 4,
+    });
+
+    if (!bell.attuned) {
+      bell.attuned = true;
+      if (vent) {
+        vent.attuned = true;
+        vent.attuneFlash = 1.0;
+      }
+      game.progress += 1;
+      game.score += CONFIG.BELL_SCORE;
+      syncHud();
+
+      if (game.progress >= game.totalBells) {
+        game.won = true;
+        setState(GAME_STATE.GAME_OVER);
+      }
+    }
+  }
+
+  function interactWithNearestBell() {
+    if (game.state !== GAME_STATE.PLAYING || !game.player) return;
+    const p = game.player;
+    const px = p.x + p.width * 0.5;
+    const py = p.y + p.height * 0.5;
+
+    let bestBell = null;
+    let bestDist = CONFIG.BELL_INTERACT_RADIUS;
+    for (const bell of game.entities.bells) {
+      const d = Math.hypot(bell.x - px, bell.y - py);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestBell = bell;
+      }
+    }
+
+    if (bestBell) {
+      ringBell(bestBell, px <= bestBell.x ? 1 : -1);
+    }
+  }
+
+  function updateBells(dt) {
+    const p = game.player;
+    const px = p ? p.x + p.width * 0.5 : -9999;
+    const py = p ? p.y + p.height * 0.5 : -9999;
+
+    for (const bell of game.entities.bells) {
+      if (bell.cooldown > 0) bell.cooldown = Math.max(0, bell.cooldown - dt);
+      if (bell.ringTimer > 0) bell.ringTimer = Math.max(0, bell.ringTimer - dt);
+
+      // Damped pendulum swing physics
+      const spring = -26 * bell.swingAngle - 3.6 * bell.swingVel;
+      bell.swingVel += spring * dt;
+      bell.swingAngle += bell.swingVel * dt;
+
+      const dist = Math.hypot(bell.x - px, bell.y - py);
+      bell.inRange = game.state === GAME_STATE.PLAYING && dist <= CONFIG.BELL_INTERACT_RADIUS;
+    }
+
+    const waves = game.entities.bellWaves;
+    for (let i = waves.length - 1; i >= 0; i--) {
+      const w = waves[i];
+      w.age += dt;
+      if (w.age >= w.lifetime) {
+        waves.splice(i, 1);
+      } else {
+        w.radius = 14 + (w.maxRadius - 14) * (w.age / w.lifetime);
+      }
+    }
+  }
+
   function updateDustParticles(dt) {
     const list = game.entities.dustParticles;
     for (let i = list.length - 1; i >= 0; i--) {
@@ -1435,6 +1543,7 @@
     }
 
     updatePlayer(dt);
+    updateBells(dt);
     updateDustParticles(dt);
 
     // Subtle parallax camera tracking (player bias + pointer + eerie breathing sway)
@@ -1469,11 +1578,14 @@
     game.atmosphere.lightningFlash = Math.max(0, game.atmosphere.lightningFlash - dt * 1.45);
     game.atmosphere.thunderPulse = 0.5 + 0.5 * Math.sin(game.simTime * 0.85);
 
-    // Pulse geyser resonators & decay attunement flash
+    // Pulse geyser resonators & decay attunement/steam surge
     for (const vent of game.entities.geysers) {
       vent.pulse = 0.5 + 0.5 * Math.sin(game.simTime * 1.15 + vent.phase);
       if (vent.attuneFlash > 0) {
         vent.attuneFlash = Math.max(0, vent.attuneFlash - dt * 1.4);
+      }
+      if (vent.steamSurge > 0) {
+        vent.steamSurge = Math.max(0, vent.steamSurge - dt * 0.9);
       }
     }
 
@@ -1915,6 +2027,99 @@
       c.quadraticCurveTo(mx, my, ch.x2, ch.y2);
       c.stroke();
       c.restore();
+    }
+  }
+
+  function renderInteractiveBells(c) {
+    // Expanding harmonic shockwave rings
+    for (const w of game.entities.bellWaves) {
+      const t = w.age / w.lifetime;
+      const alpha = (1 - t) * 0.65;
+      c.strokeStyle = `rgba(244, 214, 126, ${alpha.toFixed(3)})`;
+      c.lineWidth = 2.2 * (1 - t * 0.5);
+      c.beginPath();
+      c.arc(w.x, w.y, w.radius, 0, Math.PI * 2);
+      c.stroke();
+    }
+
+    for (const bell of game.entities.bells) {
+      const vent = game.entities.geysers[bell.ventIndex];
+      const topY = vent ? vent.baseY - vent.height : bell.y + 30;
+
+      // Overhead carillon rig yoke connecting vent pipe to suspended bell
+      c.strokeStyle = PALETTE.ironDark;
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(bell.x - 22, topY);
+      c.lineTo(bell.x - 22, bell.y - 26);
+      c.lineTo(bell.x + 22, bell.y - 26);
+      c.lineTo(bell.x + 22, topY);
+      c.stroke();
+
+      // Proximity / interaction reticle ring
+      if (bell.inRange) {
+        const pulseR = bell.radius + 9 + Math.sin(game.simTime * 6) * 3;
+        c.strokeStyle = "rgba(109, 211, 216, 0.85)";
+        c.lineWidth = 1.6;
+        c.setLineDash([4, 3]);
+        c.beginPath();
+        c.arc(bell.x, bell.y, pulseR, 0, Math.PI * 2);
+        c.stroke();
+        c.setLineDash([]);
+      }
+
+      // Swinging tuned bell body
+      c.save();
+      c.translate(bell.x, bell.y - 24);
+      c.rotate(bell.swingAngle);
+      c.translate(0, 24);
+
+      c.fillStyle = bell.attuned ? "#9e7c3b" : "#2b281c";
+      c.beginPath();
+      c.moveTo(-10, -14);
+      c.lineTo(10, -14);
+      c.lineTo(18, 12);
+      c.lineTo(-18, 12);
+      c.closePath();
+      c.fill();
+
+      c.strokeStyle = bell.attuned ? PALETTE.brassHighlight : PALETTE.brassMid;
+      c.lineWidth = 2;
+      c.stroke();
+
+      // Clapper
+      c.fillStyle = PALETTE.brassHighlight;
+      c.beginPath();
+      c.arc(0, 14, 3.2, 0, Math.PI * 2);
+      c.fill();
+
+      c.restore();
+
+      // Interaction indicator prompt above nearby bells
+      if (bell.inRange) {
+        const label = bell.attuned ? `[E] Ring ${bell.label}` : `[E] Attune ${bell.label}`;
+        c.save();
+        c.font = 'bold 11px ui-monospace, "Cascadia Code", Consolas, monospace';
+        const textW = c.measureText(label).width;
+        const boxW = textW + 16;
+        const boxH = 22;
+        const bx = bell.x - boxW * 0.5;
+        const by = bell.y - 54;
+
+        c.fillStyle = "rgba(8, 13, 14, 0.86)";
+        c.strokeStyle = "rgba(228, 180, 95, 0.75)";
+        c.lineWidth = 1.2;
+        c.beginPath();
+        c.roundRect(bx, by, boxW, boxH, 5);
+        c.fill();
+        c.stroke();
+
+        c.fillStyle = "#f2dfb0";
+        c.textAlign = "center";
+        c.textBaseline = "middle";
+        c.fillText(label, bell.x, by + boxH * 0.5 + 0.5);
+        c.restore();
+      }
     }
   }
 
@@ -2549,6 +2754,7 @@
     renderSteamPlumes(ctx);
     renderGeyserCarillons(ctx);
     renderHangingChains(ctx);
+    renderInteractiveBells(ctx);
     renderWaterPool(ctx);
     renderFogLayer(ctx, "front");
     renderPlatformsAndGround(ctx);
