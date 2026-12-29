@@ -246,6 +246,12 @@
   }
   const grainPattern = grainCtx ? ctx.createPattern(grainCanvas, "repeat") : null;
 
+  // Low-res offscreen darkness mask for fast dynamic lantern & bell cutouts
+  const lightCanvas = document.createElement("canvas");
+  lightCanvas.width = 320;
+  lightCanvas.height = 180;
+  const lightCtx = lightCanvas.getContext("2d");
+
   function configureCanvas() {
     const rect = dom.stage.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, CONFIG.MAX_DPR);
@@ -455,20 +461,70 @@
   const audio = {
     context: null,
     muted: false,
+    ambienceStarted: false,
+    ambienceGain: null,
     unlock() {
       if (this.context) {
         if (this.context.state === "suspended") {
           this.context.resume().catch(() => {});
         }
+        this.startAmbience();
         return;
       }
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
         this.context = new AudioCtx();
+        this.startAmbience();
       }
+    },
+    startAmbience() {
+      if (this.ambienceStarted || !this.context) return;
+      this.ambienceStarted = true;
+
+      const master = this.context.createGain();
+      master.gain.value = this.muted ? 0 : 1;
+      master.connect(this.context.destination);
+      this.ambienceGain = master;
+
+      // Deep geothermal caldera rumble
+      const drone = this.context.createOscillator();
+      const droneGain = this.context.createGain();
+      drone.type = "triangle";
+      drone.frequency.value = 54;
+      droneGain.gain.value = 0.028;
+      drone.connect(droneGain);
+      droneGain.connect(master);
+      drone.start();
+
+      // Soft filtered steam hiss
+      const bufSize = this.context.sampleRate * 2;
+      const noiseBuf = this.context.createBuffer(1, bufSize, this.context.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const noise = this.context.createBufferSource();
+      noise.buffer = noiseBuf;
+      noise.loop = true;
+
+      const filter = this.context.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 880;
+      filter.Q.value = 0.9;
+
+      const noiseGain = this.context.createGain();
+      noiseGain.gain.value = 0.014;
+
+      noise.connect(filter);
+      filter.connect(noiseGain);
+      noiseGain.connect(master);
+      noise.start();
     },
     setMuted(muted) {
       this.muted = muted;
+      if (this.ambienceGain && this.context) {
+        this.ambienceGain.gain.setTargetAtTime(muted ? 0 : 1, this.context.currentTime, 0.08);
+      }
       const label = muted ? "Muted" : "Sound On";
       dom.muteBtn.textContent = label;
       dom.muteBtn.setAttribute("aria-pressed", String(muted));
@@ -535,6 +591,7 @@
     instructionsReturnState: null,
     damageFlash: 0,
     shakeTime: 0,
+    transitionAlpha: 1,
     currentRoom: null,
     chord: {
       index: 0,
@@ -1125,6 +1182,7 @@
   function startGame() {
     audio.unlock();
     resetGameState();
+    game.transitionAlpha = 1;
     setState(GAME_STATE.PLAYING);
   }
 
@@ -1713,6 +1771,7 @@
           for (const gate of game.entities.gates) {
             if (!gate.unlocked && gate.chordIndex === completedIdx) {
               gate.unlocked = true;
+              game.shakeTime = Math.max(game.shakeTime, 0.28);
               spawnDustBurst(gate.x + gate.width * 0.5, gate.y + gate.height, 14, {
                 spreadX: 90,
                 minVy: -140,
@@ -1842,6 +1901,9 @@
     if (game.shakeTime > 0) {
       game.shakeTime = Math.max(0, game.shakeTime - dt);
     }
+    if (game.transitionAlpha > 0) {
+      game.transitionAlpha = Math.max(0, game.transitionAlpha - dt * 1.45);
+    }
     if (game.chord.feedbackTimer > 0) {
       game.chord.feedbackTimer = Math.max(0, game.chord.feedbackTimer - dt);
     }
@@ -1896,8 +1958,12 @@
       vent.cycleTimer = (vent.cycleTimer + dt) % vent.cycleDuration;
       const ratio = vent.cycleTimer / vent.cycleDuration;
       vent.pressureRatio = ratio;
+      const prevPhase = vent.pressurePhase;
       if (ratio >= 0.82) {
         vent.pressurePhase = "erupting";
+        if (prevPhase !== "erupting" && game.state === GAME_STATE.PLAYING) {
+          game.shakeTime = Math.max(game.shakeTime, 0.14);
+        }
       } else if (ratio >= 0.6) {
         vent.pressurePhase = "warning";
       } else {
@@ -3058,7 +3124,60 @@
     c.restore();
   }
 
+  function renderDarknessLighting(c) {
+    if (!lightCtx) return;
+    const scaleX = lightCanvas.width / CONFIG.WIDTH;
+    const scaleY = lightCanvas.height / CONFIG.HEIGHT;
+
+    lightCtx.globalCompositeOperation = "source-over";
+    lightCtx.clearRect(0, 0, lightCanvas.width, lightCanvas.height);
+    lightCtx.fillStyle = "rgba(3, 5, 6, 0.54)";
+    lightCtx.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
+
+    lightCtx.globalCompositeOperation = "destination-out";
+
+    const punchLight = (wx, wy, radius, strength = 1) => {
+      const lx = wx * scaleX;
+      const ly = wy * scaleY;
+      const lr = radius * scaleX;
+      const grad = lightCtx.createRadialGradient(lx, ly, lr * 0.1, lx, ly, lr);
+      grad.addColorStop(0, `rgba(0, 0, 0, ${strength.toFixed(3)})`);
+      grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      lightCtx.fillStyle = grad;
+      lightCtx.beginPath();
+      lightCtx.arc(lx, ly, lr, 0, Math.PI * 2);
+      lightCtx.fill();
+    };
+
+    // Player lantern cutout
+    if (game.player) {
+      const p = game.player;
+      const flicker = 0.92 + 0.08 * Math.sin(game.simTime * 11.2);
+      punchLight(
+        p.x + p.width * 0.5 + p.facing * 14,
+        p.y + p.height - 24,
+        175 * flicker,
+        0.95
+      );
+    }
+
+    // Attuned bells & erupting vents carve light out of the darkness
+    for (const bell of game.entities.bells) {
+      if (bell.attuned || bell.ringTimer > 0) {
+        punchLight(bell.x, bell.y, bell.attuned ? 120 : 95, 0.72);
+      }
+    }
+    for (const vent of game.entities.geysers) {
+      if (vent.pressurePhase === "erupting") {
+        punchLight(vent.x, vent.baseY - vent.height - 40, 130, 0.6);
+      }
+    }
+
+    c.drawImage(lightCanvas, 0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  }
+
   function renderAtmospherePost(c) {
+    renderDarknessLighting(c);
     // Claustrophobic radial vignette
     const vignette = c.createRadialGradient(
       CONFIG.WIDTH * 0.5,
@@ -3099,6 +3218,12 @@
       c.fillStyle = grainPattern;
       c.fillRect(ox, oy, CONFIG.WIDTH, CONFIG.HEIGHT);
       c.restore();
+    }
+
+    // Suspenseful fade-in transition curtain
+    if (game.transitionAlpha > 0.005) {
+      c.fillStyle = `rgba(3, 5, 6, ${game.transitionAlpha.toFixed(3)})`;
+      c.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
     }
   }
 
