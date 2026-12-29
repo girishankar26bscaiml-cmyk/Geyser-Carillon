@@ -510,6 +510,18 @@
       droneGain.connect(master);
       drone.start();
 
+      // Haunting horror background music pad (slowly breathing A-diminished drone)
+      [110.0, 130.81, 155.56].forEach((freq, idx) => {
+        const pad = this.context.createOscillator();
+        const padGain = this.context.createGain();
+        pad.type = "sine";
+        pad.frequency.value = freq;
+        padGain.gain.value = idx === 0 ? 0.018 : 0.012;
+        pad.connect(padGain);
+        padGain.connect(master);
+        pad.start();
+      });
+
       // Soft filtered steam hiss
       const bufSize = this.context.sampleRate * 2;
       const noiseBuf = this.context.createBuffer(1, bufSize, this.context.sampleRate);
@@ -545,26 +557,44 @@
       dom.menuMuteBtn.textContent = label;
       dom.menuMuteBtn.setAttribute("aria-pressed", String(muted));
     },
-    playBell(freq, duration = 1.6, volume = 0.14) {
+    playBell(freq, duration = 2.1, volume = 0.14) {
+      if (this.muted || !this.context || this.context.state !== "running") return;
+      const now = this.context.currentTime;
+      const partials = [
+        { mult: 1.0, type: "sine", vol: volume },
+        { mult: 2.005, type: "triangle", vol: volume * 0.42 },
+        { mult: 3.0, type: "sine", vol: volume * 0.18 },
+      ];
+      for (const part of partials) {
+        const osc = this.context.createOscillator();
+        const gain = this.context.createGain();
+        osc.type = part.type;
+        osc.frequency.setValueAtTime(freq * part.mult, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(part.vol, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0006, now + duration);
+        osc.connect(gain);
+        gain.connect(this.context.destination);
+        osc.start(now);
+        osc.stop(now + duration + 0.05);
+      }
+    },
+    playEruption() {
       if (this.muted || !this.context || this.context.state !== "running") return;
       const now = this.context.currentTime;
       const osc = this.context.createOscillator();
-      const harmonic = this.context.createOscillator();
       const gain = this.context.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, now);
-      harmonic.type = "triangle";
-      harmonic.frequency.setValueAtTime(freq * 2.01, now);
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(92, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.65);
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(volume, now + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+      gain.gain.linearRampToValueAtTime(0.065, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
       osc.connect(gain);
-      harmonic.connect(gain);
       gain.connect(this.context.destination);
       osc.start(now);
-      harmonic.start(now);
-      osc.stop(now + duration + 0.05);
-      harmonic.stop(now + duration + 0.05);
+      osc.stop(now + 0.7);
+      this.playSteamDisturbance();
     },
     playHazard() {
       this.playBell(88, 0.55, 0.18);
@@ -2263,6 +2293,7 @@
         vent.pressurePhase = "erupting";
         if (prevPhase !== "erupting" && game.state === GAME_STATE.PLAYING) {
           game.shakeTime = Math.max(game.shakeTime, 0.14);
+          audio.playEruption();
         }
       } else if (ratio >= 0.6) {
         vent.pressurePhase = "warning";
