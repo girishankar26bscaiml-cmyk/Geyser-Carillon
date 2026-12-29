@@ -449,10 +449,11 @@
     audio.unlock();
 
     if (game.state === GAME_STATE.PLAYING) {
+      const worldX = pos.x + game.camera.worldX;
       for (const bell of game.entities.bells) {
-        const dist = Math.hypot(pos.x - bell.x, pos.y - bell.y);
+        const dist = Math.hypot(worldX - bell.x, pos.y - bell.y);
         if (dist <= bell.radius + 18) {
-          ringBell(bell, pos.x <= bell.x ? 1 : -1);
+          ringBell(bell, worldX <= bell.x ? 1 : -1);
           break;
         }
       }
@@ -2091,7 +2092,7 @@
       bell.inRange = game.state === GAME_STATE.PLAYING && dist <= CONFIG.BELL_INTERACT_RADIUS;
 
       const mouseDist = input.pointer.inside
-        ? Math.hypot(bell.x - input.pointer.x, bell.y - input.pointer.y)
+        ? Math.hypot(bell.x - (input.pointer.x + game.camera.worldX), bell.y - input.pointer.y)
         : Infinity;
       bell.hovered = game.state === GAME_STATE.PLAYING && mouseDist <= bell.radius + 18;
     }
