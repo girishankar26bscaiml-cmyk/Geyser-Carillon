@@ -682,6 +682,10 @@
       phase: i * 1.28,
       pulse: 0,
       steamSurge: 0,
+      cycleDuration: 6.5,
+      cycleTimer: i * 1.3,
+      pressurePhase: "idle", // "idle" | "warning" | "erupting"
+      pressureRatio: 0,
       tilt: (i - 2) * 0.018, // Slight unsettling inward lean
       hasBell: true,
       attuned: false,
@@ -1787,7 +1791,7 @@
     game.atmosphere.lightningFlash = Math.max(0, game.atmosphere.lightningFlash - dt * 1.45);
     game.atmosphere.thunderPulse = 0.5 + 0.5 * Math.sin(game.simTime * 0.85);
 
-    // Pulse geyser resonators & decay attunement/steam surge
+    // Pulse geyser resonators, timed pressure cycles & decay attunement/steam surge
     for (const vent of game.entities.geysers) {
       vent.pulse = 0.5 + 0.5 * Math.sin(game.simTime * 1.15 + vent.phase);
       if (vent.attuneFlash > 0) {
@@ -1795,6 +1799,17 @@
       }
       if (vent.steamSurge > 0) {
         vent.steamSurge = Math.max(0, vent.steamSurge - dt * 0.9);
+      }
+
+      vent.cycleTimer = (vent.cycleTimer + dt) % vent.cycleDuration;
+      const ratio = vent.cycleTimer / vent.cycleDuration;
+      vent.pressureRatio = ratio;
+      if (ratio >= 0.82) {
+        vent.pressurePhase = "erupting";
+      } else if (ratio >= 0.6) {
+        vent.pressurePhase = "warning";
+      } else {
+        vent.pressurePhase = "idle";
       }
     }
 
@@ -2172,10 +2187,52 @@
 
       // Slit resonance aperture glowing faintly from heat within
       const glowH = 26 + vent.pulse * 12;
-      c.fillStyle = vent.attuned
-        ? `rgba(255, 232, 148, ${(0.72 + vent.pulse * 0.26).toFixed(3)})`
-        : `rgba(218, 192, 102, ${(0.28 + vent.pulse * 0.32).toFixed(3)})`;
+      c.fillStyle = vent.pressurePhase === "erupting"
+        ? "rgba(255, 198, 108, 0.92)"
+        : vent.pressurePhase === "warning"
+          ? `rgba(242, 134, 78, ${(0.55 + 0.4 * Math.sin(game.simTime * 18)).toFixed(3)})`
+          : vent.attuned
+            ? `rgba(255, 232, 148, ${(0.72 + vent.pulse * 0.26).toFixed(3)})`
+            : `rgba(218, 192, 102, ${(0.28 + vent.pulse * 0.32).toFixed(3)})`;
       c.fillRect(vent.x - 4, topY + 26, 8, glowH);
+
+      // Steam emission jet animation during eruption or bell strike surge
+      const jetIntensity = vent.pressurePhase === "erupting"
+        ? 1.0
+        : vent.steamSurge;
+      if (jetIntensity > 0.05) {
+        const jetH = (135 + Math.sin(game.simTime * 24 + vent.phase) * 18) * jetIntensity;
+        const jetW = vent.width * 0.52;
+        const jet = c.createLinearGradient(vent.x, topY - jetH, vent.x, topY);
+        jet.addColorStop(0, "rgba(214, 232, 224, 0)");
+        jet.addColorStop(0.65, `rgba(196, 220, 208, ${(0.32 * jetIntensity).toFixed(3)})`);
+        jet.addColorStop(1, `rgba(232, 242, 236, ${(0.62 * jetIntensity).toFixed(3)})`);
+        c.fillStyle = jet;
+        c.beginPath();
+        c.moveTo(vent.x - jetW * 0.45, topY);
+        c.lineTo(vent.x + jetW * 0.45, topY);
+        c.lineTo(vent.x + jetW * 1.15, topY - jetH);
+        c.lineTo(vent.x - jetW * 1.15, topY - jetH);
+        c.closePath();
+        c.fill();
+      }
+
+      // Environmental warning indicator before eruption
+      if (vent.pressurePhase === "warning") {
+        const blink = 0.55 + 0.45 * Math.sin(game.simTime * 16);
+        c.save();
+        c.strokeStyle = `rgba(235, 118, 72, ${blink.toFixed(3)})`;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.arc(vent.x, topY - 12, 14 + blink * 5, 0, Math.PI * 2);
+        c.stroke();
+
+        c.font = 'bold 10px ui-monospace, "Cascadia Code", Consolas, monospace';
+        c.textAlign = "center";
+        c.fillStyle = `rgba(248, 152, 96, ${blink.toFixed(3)})`;
+        c.fillText("▲ PRESSURE", vent.x, topY - 32);
+        c.restore();
+      }
 
       // Pulsing beacon ring above un-attuned vents during active play
       if (!vent.attuned && game.state === GAME_STATE.PLAYING) {
